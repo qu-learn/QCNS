@@ -3,6 +3,11 @@
  * Allows users to write and execute JavaScript code using the QCNS library
  */
 
+import { showNotification } from '../utils/Notifications.js';
+
+// Longer lists are shortened in the console, a state of 10 qubits has 1024 amplitudes
+const MAX_PRINTED_ITEMS = 64;
+
 class Sandbox {
     constructor() {
         this.codeEditor = document.getElementById('sandbox-code');
@@ -79,7 +84,10 @@ class Sandbox {
         if (value === undefined) return 'undefined';
         if (typeof value === 'object') {
             try {
-                return JSON.stringify(value, null, 2);
+                return JSON.stringify(value, (key, item) => {
+                    if (!Array.isArray(item) || item.length <= MAX_PRINTED_ITEMS) return item;
+                    return [...item.slice(0, MAX_PRINTED_ITEMS), `... ${item.length - MAX_PRINTED_ITEMS} more`];
+                }, 2);
             } catch (e) {
                 return value.toString();
             }
@@ -95,6 +103,8 @@ class Sandbox {
         entry.style.marginBottom = '5px';
         entry.style.padding = '4px';
         entry.style.borderLeft = '3px solid';
+        entry.style.whiteSpace = 'pre-wrap';
+        entry.style.overflowWrap = 'anywhere';
 
         switch (type) {
             case 'error':
@@ -163,6 +173,7 @@ class Sandbox {
 
             // Execute with proper context - use custom console
             const sandboxConsole = this.createSandboxConsole();
+            this.sandboxConsole = sandboxConsole;
             const result = executeFunction(
                 window.QuantumCircuit,
                 window.QuantumRegister,
@@ -184,7 +195,7 @@ class Sandbox {
             if (result && result.probabilities) {
                 this.visualizeResults(result);
             } else if (result !== undefined) {
-                console.log('Result:', result);
+                sandboxConsole.log('Result:', result);
             }
 
             this.appendToConsole('Execution completed successfully', 'info');
@@ -192,15 +203,14 @@ class Sandbox {
 
         } catch (error) {
             console.error('Execution error:', error.message);
-            this.appendToConsole(`Error: ${error.stack || error.message}`, 'error');
+            this.appendToConsole(String(error), 'error');
             this.showNotification(`Execution error: ${error.message}`, 'error');
         }
     }
 
     visualizeResults(results) {
         if (!results || !results.probabilities) {
-            console.warn('No probabilities to visualize');
-            return;
+            throw new Error('visualize needs the results of circuit.run()');
         }
 
         // Extract circuit if available from results
@@ -216,16 +226,31 @@ class Sandbox {
 
     visualizeCircuit(circuit) {
         if (!circuit || typeof circuit.run !== 'function') {
-            console.error('Invalid circuit object');
-            return;
+            throw new Error('visualizeCircuit needs a QuantumCircuit');
         }
 
-        try {
-            const results = circuit.run();
-            this.visualizeResults(results);
-        } catch (error) {
-            console.error('Circuit execution error:', error.message);
+        this.visualizeResults(circuit.run());
+    }
+
+    /**
+     * Print the states with their probabilities, takes results or a list of probabilities
+     */
+    displayProbabilities(probabilities) {
+        const list = probabilities && probabilities.probabilities ? probabilities.probabilities : probabilities;
+        if (!Array.isArray(list) || list.length === 0) {
+            throw new Error('displayProbabilities needs the results or the probabilities of a circuit');
         }
+
+        const numQubits = Math.max(1, Math.ceil(Math.log2(list.length)));
+        const states = list
+            .map((probability, state) => ({ probability, state }))
+            .filter(({ probability }) => probability > 1e-10);
+        const lines = states.slice(0, MAX_PRINTED_ITEMS).map(({ probability, state }) =>
+            `|${state.toString(2).padStart(numQubits, '0')}⟩: ${(probability * 100).toFixed(2)}%`);
+        if (states.length > MAX_PRINTED_ITEMS) {
+            lines.push(`... ${states.length - MAX_PRINTED_ITEMS} more`);
+        }
+        this.appendToConsole(`Probabilities:\n${lines.join('\n')}`, 'log');
     }
 
     clearCode() {
@@ -455,15 +480,7 @@ visualize(results);`
     }
 
     showNotification(message, type = 'info') {
-        const notification = document.createElement('div');
-        notification.className = `notification ${type}`;
-        notification.textContent = message;
-        document.body.appendChild(notification);
-
-        setTimeout(() => {
-            notification.style.opacity = '0';
-            setTimeout(() => document.body.removeChild(notification), 300);
-        }, 3000);
+        showNotification(message, type);
     }
 }
 
