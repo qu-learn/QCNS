@@ -18,7 +18,8 @@ function assert(condition, message) {
 
 function assertApprox(actual, expected, tolerance = 0.0001, message) {
     const diff = Math.abs(actual - expected);
-    if (diff > tolerance) {
+    // Written so that a missing value (NaN) fails too
+    if (!(diff <= tolerance)) {
         throw new Error(message || `Expected ${expected}, got ${actual} (diff: ${diff})`);
     }
 }
@@ -26,6 +27,11 @@ function assertApprox(actual, expected, tolerance = 0.0001, message) {
 function assertComplexApprox(c1, c2, tolerance = 0.0001) {
     assertApprox(c1.re, c2.re, tolerance, 'Real parts differ');
     assertApprox(c1.im, c2.im, tolerance, 'Imaginary parts differ');
+}
+
+// Probability of a basis state, written like |10⟩ with qubit 0 on the right
+function probability(results, label) {
+    return results.probabilities[parseInt(label, 2)];
 }
 
 async function runTest(name, testFn) {
@@ -93,8 +99,8 @@ const tests = {
                 const circuit = new QuantumCircuit(1, 1);
                 circuit.h(0).measure(0, 0);
                 const results = circuit.run();
-                assertApprox(results.probabilities['0'], 0.5, 0.01, 'H creates equal superposition');
-                assertApprox(results.probabilities['1'], 0.5, 0.01);
+                assertApprox(probability(results, '0'), 0.5, 0.01, 'H creates equal superposition');
+                assertApprox(probability(results, '1'), 0.5, 0.01);
             }
         },
         {
@@ -103,7 +109,7 @@ const tests = {
                 const circuit = new QuantumCircuit(1, 1);
                 circuit.x(0).measure(0, 0);
                 const results = circuit.run();
-                assertApprox(results.probabilities['1'], 1.0, 0.001, 'X flips |0⟩ to |1⟩');
+                assertApprox(probability(results, '1'), 1.0, 0.001, 'X flips |0⟩ to |1⟩');
             }
         },
         {
@@ -112,7 +118,7 @@ const tests = {
                 const circuit = new QuantumCircuit(1, 1);
                 circuit.y(0).measure(0, 0);
                 const results = circuit.run();
-                assertApprox(results.probabilities['1'], 1.0, 0.001, 'Y flips |0⟩ to |1⟩ with phase');
+                assertApprox(probability(results, '1'), 1.0, 0.001, 'Y flips |0⟩ to |1⟩ with phase');
             }
         },
         {
@@ -121,7 +127,7 @@ const tests = {
                 const circuit = new QuantumCircuit(1, 1);
                 circuit.z(0).measure(0, 0);
                 const results = circuit.run();
-                assertApprox(results.probabilities['0'], 1.0, 0.001, 'Z preserves |0⟩');
+                assertApprox(probability(results, '0'), 1.0, 0.001, 'Z preserves |0⟩');
             }
         }
     ],
@@ -133,7 +139,7 @@ const tests = {
                 const circuit = new QuantumCircuit(1, 1);
                 circuit.s(0).measure(0, 0);
                 const results = circuit.run();
-                assertApprox(results.probabilities['0'], 1.0, 0.001, 'S preserves |0⟩');
+                assertApprox(probability(results, '0'), 1.0, 0.001, 'S preserves |0⟩');
             }
         },
         {
@@ -142,7 +148,7 @@ const tests = {
                 const circuit = new QuantumCircuit(1, 1);
                 circuit.sdg(0).measure(0, 0);
                 const results = circuit.run();
-                assertApprox(results.probabilities['0'], 1.0, 0.001, 'Sdg preserves |0⟩');
+                assertApprox(probability(results, '0'), 1.0, 0.001, 'Sdg preserves |0⟩');
             }
         },
         {
@@ -151,7 +157,7 @@ const tests = {
                 const circuit = new QuantumCircuit(1, 1);
                 circuit.t(0).measure(0, 0);
                 const results = circuit.run();
-                assertApprox(results.probabilities['0'], 1.0, 0.001, 'T preserves |0⟩');
+                assertApprox(probability(results, '0'), 1.0, 0.001, 'T preserves |0⟩');
             }
         },
         {
@@ -160,7 +166,7 @@ const tests = {
                 const circuit = new QuantumCircuit(1, 1);
                 circuit.tdg(0).measure(0, 0);
                 const results = circuit.run();
-                assertApprox(results.probabilities['0'], 1.0, 0.001, 'Tdg preserves |0⟩');
+                assertApprox(probability(results, '0'), 1.0, 0.001, 'Tdg preserves |0⟩');
             }
         }
     ],
@@ -172,7 +178,7 @@ const tests = {
                 const circuit = new QuantumCircuit(1, 1);
                 circuit.rx(Math.PI, 0).measure(0, 0);
                 const results = circuit.run();
-                assertApprox(results.probabilities['1'], 1.0, 0.01, 'RX(π) flips state');
+                assertApprox(probability(results, '1'), 1.0, 0.01, 'RX(π) flips state');
             }
         },
         {
@@ -181,8 +187,8 @@ const tests = {
                 const circuit = new QuantumCircuit(1, 1);
                 circuit.rx(Math.PI / 2, 0).measure(0, 0);
                 const results = circuit.run();
-                assertApprox(results.probabilities['0'], 0.5, 0.01, 'RX(π/2) creates superposition');
-                assertApprox(results.probabilities['1'], 0.5, 0.01);
+                assertApprox(probability(results, '0'), 0.5, 0.01, 'RX(π/2) creates superposition');
+                assertApprox(probability(results, '1'), 0.5, 0.01);
             }
         },
         {
@@ -191,7 +197,7 @@ const tests = {
                 const circuit = new QuantumCircuit(1, 1);
                 circuit.ry(Math.PI, 0).measure(0, 0);
                 const results = circuit.run();
-                assertApprox(results.probabilities['1'], 1.0, 0.01, 'RY(π) flips state');
+                assertApprox(probability(results, '1'), 1.0, 0.01, 'RY(π) flips state');
             }
         },
         {
@@ -200,8 +206,8 @@ const tests = {
                 const circuit = new QuantumCircuit(1, 1);
                 circuit.ry(Math.PI / 2, 0).measure(0, 0);
                 const results = circuit.run();
-                assertApprox(results.probabilities['0'], 0.5, 0.01, 'RY(π/2) creates superposition');
-                assertApprox(results.probabilities['1'], 0.5, 0.01);
+                assertApprox(probability(results, '0'), 0.5, 0.01, 'RY(π/2) creates superposition');
+                assertApprox(probability(results, '1'), 0.5, 0.01);
             }
         },
         {
@@ -210,7 +216,7 @@ const tests = {
                 const circuit = new QuantumCircuit(1, 1);
                 circuit.rz(Math.PI / 4, 0).measure(0, 0);
                 const results = circuit.run();
-                assertApprox(results.probabilities['0'], 1.0, 0.001, 'RZ preserves basis states');
+                assertApprox(probability(results, '0'), 1.0, 0.001, 'RZ preserves basis states');
             }
         }
     ],
@@ -251,7 +257,7 @@ const tests = {
                 const circuit = new QuantumCircuit(2, 2);
                 circuit.x(0).cx(0, 1).measure_all();
                 const results = circuit.run();
-                assertApprox(results.probabilities['11'], 1.0, 0.001, 'CX with control=1 flips target');
+                assertApprox(probability(results, '11'), 1.0, 0.001, 'CX with control=1 flips target');
             }
         },
         {
@@ -260,7 +266,7 @@ const tests = {
                 const circuit = new QuantumCircuit(2, 2);
                 circuit.x(0).cy(0, 1).measure_all();
                 const results = circuit.run();
-                assertApprox(results.probabilities['11'], 1.0, 0.001, 'CY with control=1 flips target');
+                assertApprox(probability(results, '11'), 1.0, 0.001, 'CY with control=1 flips target');
             }
         },
         {
@@ -269,7 +275,7 @@ const tests = {
                 const circuit = new QuantumCircuit(2, 2);
                 circuit.x(0).x(1).cz(0, 1).measure_all();
                 const results = circuit.run();
-                assertApprox(results.probabilities['11'], 1.0, 0.001, 'CZ preserves |11⟩');
+                assertApprox(probability(results, '11'), 1.0, 0.001, 'CZ preserves |11⟩');
             }
         },
         {
@@ -279,13 +285,9 @@ const tests = {
                 circuit.x(0).ch(0, 1).measure_all();
                 const results = circuit.run();
 
-                // CH gate should work: when control is |1⟩, applies H to target
-                // Starting from |10⟩, after CH: should create (|10⟩ + |11⟩)/√2
-                assert(results !== null && results.probabilities !== null, 'Should produce valid results');
-
-                // Check that we got some results
-                const totalProb = Object.values(results.probabilities).reduce((sum, p) => sum + p, 0);
-                assertApprox(totalProb, 1.0, 0.01, 'Total probability should be 1.0');
+                // The control is |1⟩, so the target goes to (|0⟩ + |1⟩)/√2
+                assertApprox(probability(results, '01'), 0.5, 0.001);
+                assertApprox(probability(results, '11'), 0.5, 0.001);
             }
         },
         {
@@ -294,7 +296,7 @@ const tests = {
                 const circuit = new QuantumCircuit(2, 2);
                 circuit.x(0).swap(0, 1).measure_all();
                 const results = circuit.run();
-                assertApprox(results.probabilities['01'], 1.0, 0.001, 'SWAP exchanges qubit states');
+                assertApprox(probability(results, '10'), 1.0, 0.001, 'SWAP exchanges qubit states');
             }
         },
         {
@@ -303,7 +305,7 @@ const tests = {
                 const circuit = new QuantumCircuit(2, 2);
                 circuit.x(0).x(1).cp(Math.PI / 4, 0, 1).measure_all();
                 const results = circuit.run();
-                assertApprox(results.probabilities['11'], 1.0, 0.001, 'CP preserves |11⟩');
+                assertApprox(probability(results, '11'), 1.0, 0.001, 'CP preserves |11⟩');
             }
         },
         {
@@ -312,7 +314,7 @@ const tests = {
                 const circuit = new QuantumCircuit(2, 2);
                 circuit.x(0).crz(Math.PI / 4, 0, 1).measure_all();
                 const results = circuit.run();
-                assertApprox(results.probabilities['10'], 1.0, 0.001, 'CRZ preserves basis states');
+                assertApprox(probability(results, '01'), 1.0, 0.001, 'CRZ preserves basis states');
             }
         }
     ],
@@ -324,7 +326,7 @@ const tests = {
                 const circuit = new QuantumCircuit(3, 3);
                 circuit.x(0).x(1).ccx(0, 1, 2).measure_all();
                 const results = circuit.run();
-                assertApprox(results.probabilities['111'], 1.0, 0.001, 'CCX flips target when both controls are 1');
+                assertApprox(probability(results, '111'), 1.0, 0.001, 'CCX flips target when both controls are 1');
             }
         },
         {
@@ -333,7 +335,7 @@ const tests = {
                 const circuit = new QuantumCircuit(3, 3);
                 circuit.x(0).ccx(0, 1, 2).measure_all();
                 const results = circuit.run();
-                assertApprox(results.probabilities['100'], 1.0, 0.001, 'CCX does not flip when one control is 0');
+                assertApprox(probability(results, '001'), 1.0, 0.001, 'CCX does not flip when one control is 0');
             }
         },
         {
@@ -433,7 +435,7 @@ const tests = {
             test: () => {
                 const circuit = new QuantumCircuit(2, 2);
                 const results = circuit.run();
-                assertApprox(results.probabilities['00'], 1.0, 0.001, '|00⟩ should have 100% probability');
+                assertApprox(probability(results, '00'), 1.0, 0.001, '|00⟩ should have 100% probability');
             }
         },
         {
@@ -442,8 +444,8 @@ const tests = {
                 const circuit = new QuantumCircuit(1, 1);
                 circuit.h(0).measure(0, 0);
                 const results = circuit.run();
-                assertApprox(results.probabilities['0'], 0.5, 0.001, '|0⟩ should have 50% probability');
-                assertApprox(results.probabilities['1'], 0.5, 0.001, '|1⟩ should have 50% probability');
+                assertApprox(probability(results, '0'), 0.5, 0.001, '|0⟩ should have 50% probability');
+                assertApprox(probability(results, '1'), 0.5, 0.001, '|1⟩ should have 50% probability');
             }
         },
         {
@@ -452,7 +454,7 @@ const tests = {
                 const circuit = new QuantumCircuit(1, 1);
                 circuit.x(0).measure(0, 0);
                 const results = circuit.run();
-                assertApprox(results.probabilities['1'], 1.0, 0.001, '|1⟩ should have 100% probability');
+                assertApprox(probability(results, '1'), 1.0, 0.001, '|1⟩ should have 100% probability');
             }
         },
         {
@@ -461,8 +463,8 @@ const tests = {
                 const circuit = new QuantumCircuit(2, 2);
                 circuit.h(0).cx(0, 1).measure_all();
                 const results = circuit.run();
-                assertApprox(results.probabilities['00'], 0.5, 0.001, '|00⟩ should have 50%');
-                assertApprox(results.probabilities['11'], 0.5, 0.001, '|11⟩ should have 50%');
+                assertApprox(probability(results, '00'), 0.5, 0.001, '|00⟩ should have 50%');
+                assertApprox(probability(results, '11'), 0.5, 0.001, '|11⟩ should have 50%');
             }
         },
         {
@@ -471,8 +473,8 @@ const tests = {
                 const circuit = new QuantumCircuit(3, 3);
                 circuit.h(0).cx(0, 1).cx(1, 2).measure_all();
                 const results = circuit.run();
-                assertApprox(results.probabilities['000'], 0.5, 0.001);
-                assertApprox(results.probabilities['111'], 0.5, 0.001);
+                assertApprox(probability(results, '000'), 0.5, 0.001);
+                assertApprox(probability(results, '111'), 0.5, 0.001);
             }
         }
     ],
@@ -1001,7 +1003,7 @@ const tests = {
                 const circuit = new QuantumCircuit(1, 1);
                 circuit.s(0).sdg(0).measure(0, 0);
                 const results = circuit.run();
-                assertApprox(results.probabilities['0'], 1.0, 0.001, 'S * Sdg should be identity');
+                assertApprox(probability(results, '0'), 1.0, 0.001, 'S * Sdg should be identity');
             }
         },
         {
@@ -1010,7 +1012,7 @@ const tests = {
                 const circuit = new QuantumCircuit(1, 1);
                 circuit.t(0).tdg(0).measure(0, 0);
                 const results = circuit.run();
-                assertApprox(results.probabilities['0'], 1.0, 0.001, 'T * Tdg should be identity');
+                assertApprox(probability(results, '0'), 1.0, 0.001, 'T * Tdg should be identity');
             }
         },
         {
@@ -1019,7 +1021,7 @@ const tests = {
                 const circuit = new QuantumCircuit(1, 1);
                 circuit.h(0).h(0).measure(0, 0);
                 const results = circuit.run();
-                assertApprox(results.probabilities['0'], 1.0, 0.001, 'H * H should be identity');
+                assertApprox(probability(results, '0'), 1.0, 0.001, 'H * H should be identity');
             }
         },
         {
@@ -1028,7 +1030,7 @@ const tests = {
                 const circuit = new QuantumCircuit(1, 1);
                 circuit.x(0).x(0).measure(0, 0);
                 const results = circuit.run();
-                assertApprox(results.probabilities['0'], 1.0, 0.001, 'X * X should be identity');
+                assertApprox(probability(results, '0'), 1.0, 0.001, 'X * X should be identity');
             }
         }
     ],
