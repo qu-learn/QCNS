@@ -16,11 +16,18 @@ Complete guide to using the Quantum Circuit and Network Simulator.
 
 ### Using the Visual Interface
 
-1. Open `app/index.html` in a web browser
+1. Start a web server in the project folder, for example `python -m http.server 8000`, and open
+   `http://localhost:8000/app/index.html` (browsers do not load ES6 modules from `file://`)
 2. Navigate using the three tabs:
    - **Circuit Simulator**: Drag-and-drop circuit building
    - **Network Simulator**: Multi-node quantum networks
    - **JS Sandbox**: Programmatic circuit creation
+3. Drag a gate onto the circuit, or click the gate and then the slots. Double-click a gate to remove it.
+   With the keyboard: Tab to a gate and press Enter, move through the slots with the arrow keys,
+   Enter places the gate and Delete removes one.
+
+**Keyboard shortcuts:** Ctrl+1/2/3 switch tabs (where the browser does not use them itself), Ctrl+R runs, Ctrl+K clears,
+Ctrl+Enter runs the code in the sandbox, Escape closes the editor of a network node.
 
 ### Using the Library Programmatically
 
@@ -188,7 +195,7 @@ circuit.x(1);
 
 // QFT circuit
 circuit.h(1);
-circuit.addGate('cp', 0, [0, 1], { params: { theta: Math.PI/2 } });
+circuit.cp(Math.PI/2, 0, 1);
 circuit.h(0);
 
 // Swap qubits
@@ -244,13 +251,13 @@ Use parameterized rotation gates.
 const circuit = new QuantumCircuit(1, 1);
 
 // Rotate around X-axis by π/4
-circuit.rx(0, Math.PI/4);
+circuit.rx(Math.PI/4, 0);
 
 // Rotate around Y-axis by π/2
-circuit.ry(0, Math.PI/2);
+circuit.ry(Math.PI/2, 0);
 
 // Rotate around Z-axis by π
-circuit.rz(0, Math.PI);
+circuit.rz(Math.PI, 0);
 
 circuit.measure(0, 0);
 
@@ -283,6 +290,7 @@ bob.circuit.h(1);
 network.entangle(alice.id, 0, bob.id, 0);
 
 // Convert to global circuit and run
+// (the entangled pairs are created before the circuits of the nodes)
 const globalCircuit = network.toCircuit();
 const results = globalCircuit.run();
 
@@ -332,11 +340,17 @@ console.log('Repeater network:', results.probabilities);
 const results = circuit.run();
 
 // Available data:
-results.probabilities  // Object: { '00': 0.5, '11': 0.5 }
+results.probabilities  // Array by state index: [0.5, 0, 0, 0.5] for 00, 01, 10, 11
 results.stateVector    // Array of complex amplitudes
-results.unitaryMatrix  // Full unitary transformation
+results.unitaryMatrix  // Full unitary transformation (up to 10 qubits)
+results.measurements   // One random outcome: { 'creg[0]': 1, 'creg[1]': 1 }
 results.numQubits      // Number of qubits
+
+// Sample the measured bits many times
+circuit.run(1000).counts  // For example { '00': 503, '11': 497 }
 ```
+
+Qubit 0 is the rightmost digit of a state: `|01⟩` means that qubit 0 is 1.
 
 ### Visualizing Results
 
@@ -363,14 +377,29 @@ console.log(qasmCode);
 
 **Output:**
 ```qasm
-OPENQASM 3.0;
+OPENQASM 3;
 include "stdgates.inc";
+
 qubit[2] q;
 bit[2] c;
+
 h q[0];
 cx q[0], q[1];
-measure q[0] -> c[0];
-measure q[1] -> c[1];
+
+c[0] = measure q[0];
+c[1] = measure q[1];
+```
+
+### Import from QASM
+
+**Visual Interface:**
+Click "Import (QASM/JSON)" and choose a `.qasm` file (up to 10 qubits)
+
+**Code:**
+```javascript
+import { CircuitSerializer } from './lib/index.js';
+
+const circuit = new CircuitSerializer().fromQASM(qasmCode);
 ```
 
 ### Export to JSON
@@ -401,7 +430,7 @@ Add barriers to visually separate logical sections of your circuit.
 ### 3. Measure Strategically
 - Measurement collapses the quantum state
 - Measure at the end for final results
-- Mid-circuit measurements for conditional operations
+- Gates may follow after a measurement, but they cannot depend on its result
 
 ### 4. Check Bloch Spheres
 - Bloch spheres show individual qubit states
@@ -460,7 +489,6 @@ for (let i = 0; i < numQubits - 1; i++) {
 ## Troubleshooting
 
 ### Circuit doesn't run
-- Ensure measurements are present
 - Check qubit indices are within range
 - Verify gate parameters are valid
 

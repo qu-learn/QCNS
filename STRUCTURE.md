@@ -5,19 +5,24 @@
 ### `/lib` - Quantum Computing Library
 **Purpose:** Standalone library with no UI dependencies
 
-- `/quantum` - Core quantum primitives (8 files, ~3,800 LOC)
-- `/transpiler` - QASM support (1 file, ~400 LOC)
-- `/utils` - Pure utilities (4 files, ~800 LOC)
-- Total: 13 files, ~5,000 LOC
+- `/quantum` - Core quantum primitives (8 files, ~3,500 LOC)
+- `/transpiler` - QASM export and import (2 files, ~850 LOC)
+- `/utils` - Pure utilities (5 files, ~1,000 LOC)
+- index.js - Entry point
+- Total: 16 files, ~5,400 LOC
 
 ### `/app` - Web Application
 **Purpose:** User interface built on top of the library
 
-- `/components` - UI components (4 files, ~3,400 LOC)
-- `/utils` - App utilities (6 files, ~1,600 LOC)
+- `/components` - UI components (4 files, ~3,000 LOC)
+- `/utils` - App utilities (7 files, ~1,400 LOC)
 - `/styles` - CSS (1 file)
+- QuLearn.js - Connection to a page that embeds the app
 - index.html - Entry point
-- Total: 12 files, ~5,000 LOC
+- Total: 14 files
+
+### `/tests` - Test Suite
+**Purpose:** Tests of the library, run in the browser with `test-suite.html`
 
 ## Key Improvements
 

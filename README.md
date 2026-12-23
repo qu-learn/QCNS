@@ -16,12 +16,21 @@ QCNS/
 │   ├── utils/            # UI utilities
 │   ├── styles/
 │   └── index.html
+├── tests/                # Test suite for the browser
 └── README.md
 ```
 
 ## Running the Application
 
-Open `app/index.html` in a web browser.
+The browser loads ES6 modules only from a web server, so start one in this folder:
+
+```bash
+python -m http.server 8000
+```
+
+Then open `http://localhost:8000/app/index.html`.
+
+The tests are in `http://localhost:8000/tests/test-suite.html`.
 
 ## Architecture
 
