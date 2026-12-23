@@ -3,6 +3,8 @@
  * Extracts complex gate placement logic from UI components
  */
 
+import { ExpressionEvaluator } from '../../lib/utils/ExpressionEvaluator.js';
+
 export class GatePlacementManager {
     constructor() {
         // Gate metadata - describes requirements for each gate type
@@ -16,6 +18,7 @@ export class GatePlacementManager {
             'T': { numQubits: 1, hasParameter: false },
             'Sdg': { numQubits: 1, hasParameter: false },
             'Tdg': { numQubits: 1, hasParameter: false },
+            'SX': { numQubits: 1, hasParameter: false },
             'RX': { numQubits: 1, hasParameter: true },
             'RY': { numQubits: 1, hasParameter: true },
             'RZ': { numQubits: 1, hasParameter: true },
@@ -35,6 +38,7 @@ export class GatePlacementManager {
             'Toffoli': { numQubits: 3, hasParameter: false },
 
             // Special gates
+            'B': { numQubits: -1, hasParameter: false },
             'Barrier': { numQubits: -1, hasParameter: false }
         };
     }
@@ -50,39 +54,13 @@ export class GatePlacementManager {
 
     /**
      * Parse angle parameter (supports π notation)
-     * @param {string} angleStr - Angle string (e.g., "π/2", "3.14", "pi/4")
+     * @param {string} angleStr - Angle string (e.g., "π/2", "3.14", "pi/4", "2pi/3")
      * @returns {number} Parsed angle in radians
+     * @throws {Error} If the text is not an angle
      */
     parseAngle(angleStr) {
         if (!angleStr || angleStr.trim() === '') return 0;
-
-        // Replace π and pi with Math.PI, remove whitespace
-        let processed = angleStr.trim()
-            .replace(/π/g, 'Math.PI')
-            .replace(/\bpi\b/gi, 'Math.PI')
-            .replace(/\s+/g, ''); // Remove all whitespace
-
-        try {
-            // Use Function constructor for safer evaluation with Math context
-            const evalFunc = new Function('Math', `'use strict'; return (${processed})`);
-            const result = evalFunc(Math);
-
-            // Validate result is a valid number
-            if (typeof result === 'number' && !isNaN(result) && isFinite(result)) {
-                return result;
-            }
-        } catch (error) {
-            console.warn('Failed to parse angle expression:', angleStr, error.message);
-        }
-
-        // Fallback: try to parse as float
-        const numericValue = parseFloat(processed);
-        if (!isNaN(numericValue) && isFinite(numericValue)) {
-            return numericValue;
-        }
-
-        console.error('Could not parse angle:', angleStr, '- defaulting to 0');
-        return 0;
+        return ExpressionEvaluator.evaluateReal(angleStr);
     }
 
     /**
@@ -223,6 +201,13 @@ export class GatePlacementManager {
     determinePlacement(gateName, primaryQubit, totalQubits, config = {}) {
         const gateInfo = this.getGateInfo(gateName);
 
+        if (gateInfo.numQubits > totalQubits) {
+            if (config.errorCallback) {
+                config.errorCallback(`Gate ${gateName} needs ${gateInfo.numQubits} qubits, the circuit has ${totalQubits}`);
+            }
+            return null;
+        }
+
         // Barrier - spans all qubits
         if (gateInfo.numQubits === -1) {
             return this.createBarrier(totalQubits);
@@ -239,7 +224,12 @@ export class GatePlacementManager {
                     : null;
 
                 if (angleStr === null) return null;
-                param = this.parseAngle(angleStr);
+                try {
+                    param = this.parseAngle(angleStr);
+                } catch (error) {
+                    if (config.errorCallback) config.errorCallback(error.message);
+                    return null;
+                }
             }
 
             return this.createSingleQubitGate(gateName, primaryQubit, { param });
@@ -278,7 +268,9 @@ export class GatePlacementManager {
 
             // Prompt for additional qubits if not provided
             if ((control2 === undefined || target === undefined) && config.promptFunction) {
-                const suggestedConfig = `${primaryQubit + 1},${primaryQubit + 2}`;
+                const others = Array.from({ length: totalQubits }, (_, q) => q).filter(q => q !== primaryQubit);
+                const next = others.filter(q => q > primaryQubit);
+                const suggestedConfig = (next.length >= 2 ? next : others).slice(0, 2).join(',');
                 const configStr = config.promptFunction(
                     `Gate ${gateName} requires 3 qubits. Current (first control): ${primaryQubit}. Enter second control and target (e.g., "1,2"):`,
                     suggestedConfig

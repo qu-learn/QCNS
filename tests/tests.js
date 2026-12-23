@@ -524,6 +524,16 @@ const tests = {
                 const result = ComplexMath.abs(c);
                 assertApprox(result, 5.0, 0.0001);
             }
+        },
+        {
+            name: 'Complex number format leaves out rounded parts',
+            test: () => {
+                assert(ComplexMath.format({ re: Math.SQRT1_2, im: 1e-17 }, { precision: 4 }) === '0.7071', 'Tiny imaginary part');
+                assert(ComplexMath.format({ re: -1e-17, im: -0.5 }, { precision: 4 }) === '-0.5i', 'Tiny real part');
+                assert(ComplexMath.format({ re: 0, im: 1 }) === 'i', 'Imaginary unit');
+                assert(ComplexMath.format({ re: 0.5, im: -1 }) === '0.5-i', 'Both parts');
+                assert(ComplexMath.format({ re: 0, im: 0 }) === '0', 'Zero');
+            }
         }
     ],
 
@@ -1011,6 +1021,41 @@ const tests = {
                 assert(circuit.numCols() === 2 && circuit.gates[0][0].name === 'h', 'The original should not change');
                 assert(copy.gates[0][1] === copy.gates[1][1], 'A CNOT should be one object');
             }
+        },
+        {
+            name: 'Placement reads angles',
+            test: () => {
+                const manager = new GatePlacementManager();
+                const place = angle => manager.determinePlacement('RX', 0, 1, { promptFunction: () => angle }).placements[0].data.param;
+                assertApprox(place('PI/2'), Math.PI / 2, 1e-12, 'PI/2');
+                assertApprox(place('2pi/3'), 2 * Math.PI / 3, 1e-12, '2pi/3');
+                assertApprox(place('-π'), -Math.PI, 1e-12, '-π');
+            }
+        },
+        {
+            name: 'Placement reports a wrong angle or too few qubits',
+            test: () => {
+                const manager = new GatePlacementManager();
+                const place = (gate, qubits, answer) => {
+                    const errors = [];
+                    const placement = manager.determinePlacement(gate, 0, qubits, {
+                        promptFunction: () => answer,
+                        errorCallback: error => errors.push(error)
+                    });
+                    return placement === null && errors.length === 1;
+                };
+                assert(place('RX', 1, 'abc'), 'Unreadable angle');
+                assert(place('CX', 1, '1'), 'No second qubit');
+                assert(place('CCX', 2, '1,2'), 'No third qubit');
+                assert(place('CX', 2, '0'), 'Target is the control');
+            }
+        },
+        {
+            name: 'Barrier from the palette covers all qubits',
+            test: () => {
+                const { placements } = new GatePlacementManager().determinePlacement('B', 1, 3);
+                assert(placements.length === 3 && placements.every(({ data }) => data.isBarrier), 'Barrier on 3 qubits');
+            }
         }
     ],
 
@@ -1198,6 +1243,14 @@ const tests = {
                 assert(circuit.numClassicalBits === 2, 'Should have 2 classical bits');
                 assert(circuit.qreg === qreg, 'Should use quantum register');
                 assert(circuit.creg === creg, 'Should use classical register');
+            }
+        },
+        {
+            name: 'Classical register with more than 32 bits',
+            test: () => {
+                const register = new ClassicalRegister(40, 'c');
+                register.setValue(Math.pow(2, 35) + 5);
+                assert(register.getValue() === Math.pow(2, 35) + 5, 'Value is kept');
             }
         }
     ],
