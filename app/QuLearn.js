@@ -34,8 +34,9 @@ class QuLearnApp {
 
         console.log('Parsed state:', state)
 
-        // Switch to the specified tab directly
+        // Switch to the specified tab directly, this state replaces a saved one
         window.tabManager.switchTab(tab)
+        window.tabManager.tabStates[tab] = null
 
         // Apply state after component initialization with retry mechanism
         this._applyStateWithRetry(tab, state, 0)
