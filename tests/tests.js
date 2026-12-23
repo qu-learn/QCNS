@@ -677,6 +677,93 @@ const tests = {
                 assert(json.numQubits === 2, 'Should have qubit count');
                 assert(Array.isArray(json.gates), 'Should have gates array');
             }
+        },
+        {
+            name: 'Serializer reads its own JSON',
+            test: () => {
+                const circuit = new QuantumCircuit(2, 2);
+                circuit.x(1).cx(1, 0).measure_all();
+                const serializer = new CircuitSerializer();
+                const json = JSON.parse(JSON.stringify(serializer.toJSON(circuit, { author: 'Test' })));
+                const copy = serializer.fromJSON(json);
+                assert(copy.numClassicalBits === 2);
+                assertApprox(copy.run().probabilities[0b11], 1.0, 1e-9);
+            }
+        },
+        {
+            name: 'QASM export and import give the same state',
+            test: () => {
+                const serializer = new CircuitSerializer();
+                const params = { theta: 0.7123456789, phi: -1.1, lambda: 2.3, gamma: 1 / 3 };
+                const circuit = new QuantumCircuit(3, 3);
+                circuit.h(0).h(1).h(2);
+                const names = [QuantumGates.getSingleQubitGates(), QuantumGates.getTwoQubitGates(),
+                    QuantumGates.getThreeQubitGates()];
+                names.forEach((gates, i) => gates.forEach((name, k) => {
+                    const wires = [[k % 3], [(k + 1) % 3, k % 3], [2, 0, 1]][i];
+                    circuit.addGate(name, -1, wires, { params });
+                }));
+
+                const copy = serializer.fromQASM(serializer.toQASM(circuit));
+                const expected = circuit.run().stateVector;
+                copy.run().stateVector.forEach((a, k) => assertComplexApprox(a, expected[k], 1e-9));
+                assert(copy.getOperations().length === circuit.getOperations().length, 'Should have the same gates');
+            }
+        },
+        {
+            name: 'QASM keeps measurements inside the circuit in place',
+            test: () => {
+                const circuit = new QuantumCircuit(1, 1);
+                circuit.h(0).measure(0, 0).h(0);
+                assert(circuit.qasm().endsWith('h q;\nc = measure q;\nh q;'), circuit.qasm());
+                const copy = new CircuitSerializer().fromQASM(circuit.qasm());
+                assertApprox(copy.run().probabilities[1], 0.5, 1e-9);
+            }
+        },
+        {
+            name: 'QASM uses the names of the registers',
+            test: () => {
+                const circuit = new QuantumCircuit(new QuantumRegister(1, 'data'), new ClassicalRegister(1, 'out'));
+                const qasm = circuit.x(0).measure(0, 0).qasm();
+                assert(qasm.includes('qubit data;') && qasm.includes('bit out;'), qasm);
+                assert(qasm.includes('out = measure data;'), qasm);
+            }
+        },
+        {
+            name: 'QASM 2 with a gate definition and registers as operands',
+            test: () => {
+                const circuit = new CircuitSerializer().fromQASM(`
+                    OPENQASM 2.0;
+                    include "qelib1.inc";
+                    /* turn both qubits, then
+                       entangle */
+                    gate turn(a, b) x1, x2 { rx(a + b) x1; ry(-(a - b)/2) x2; cx x2, x1; }
+                    qreg a[2]; qreg b[1];
+                    creg c[2];
+                    turn(pi/2, pi/2) a[1], b[0]; // a[1] and b[0]
+                    u3(pi, 0, pi) a[0];
+                    barrier a, b;
+                    measure a -> c;
+                `);
+                assert(circuit.numQubits === 3 && circuit.numClassicalBits === 2);
+                assertApprox(circuit.run().probabilities[0b011], 1.0, 1e-9);
+            }
+        },
+        {
+            name: 'QASM errors name the line and the problem',
+            test: () => {
+                const parse = code => () => new CircuitSerializer().fromQASM(code);
+                assertThrows(parse('OPENQASM 3;\nqubit[2] q;\nfoo q[0];'), 'line 3: unknown gate "foo"');
+                assertThrows(parse('qubit[2] q;\nreset q[0];'), 'line 2: "reset" is not supported');
+                assertThrows(parse('qubit q; bit c;\nif (c == 1) { x q; }'), '"if" is not supported');
+                assertThrows(parse('qubit q; bit c;\nif (c == 1) x q;'), '"if" is not supported');
+                assertThrows(parse('qubit[2] q;\nctrl @ x q[0], q[1];'), '"ctrl" is not supported');
+                assertThrows(parse('qubit[2] q;\nx q[2];'), 'index 2 of "q" is out of range');
+                assertThrows(parse('qubit[2] q;\ncx q[1], q[1];'), 'same qubit twice');
+                assertThrows(parse('qubit q;\nrx q;'), 'needs 1 parameters, got 0');
+                assertThrows(parse('qubit q;\nx q'), '";" is missing');
+                assertThrows(parse('h q[0];'), 'not a declared qubit register');
+            }
         }
     ],
 
