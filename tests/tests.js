@@ -215,6 +215,35 @@ const tests = {
         }
     ],
 
+    'Rotation Direction': [
+        {
+            name: 'RY turns |0⟩ towards |+⟩',
+            test: () => {
+                const circuit = new QuantumCircuit(1);
+                circuit.ry(Math.PI / 3, 0);
+                const [a, b] = circuit.run().stateVector;
+                assertComplexApprox(a, { re: Math.cos(Math.PI / 6), im: 0 });
+                assertComplexApprox(b, { re: Math.sin(Math.PI / 6), im: 0 });
+            }
+        },
+        {
+            name: 'RY(π/2) then H gives |0⟩',
+            test: () => {
+                const circuit = new QuantumCircuit(1);
+                circuit.ry(Math.PI / 2, 0).h(0);
+                assertApprox(circuit.run().probabilities[0], 1.0, 1e-9);
+            }
+        },
+        {
+            name: 'Y takes |0⟩ to i|1⟩',
+            test: () => {
+                const circuit = new QuantumCircuit(1);
+                circuit.y(0);
+                assertComplexApprox(circuit.run().stateVector[1], { re: 0, im: 1 });
+            }
+        }
+    ],
+
     'Two-Qubit Controlled Gates': [
         {
             name: 'CNOT gate (CX)',
