@@ -538,7 +538,7 @@ const tests = {
                 const analysis = metrics.calculateAll(circuit);
 
                 assert(analysis.width === 2, 'Width should be 2');
-                assert(analysis.depth >= 2, 'Depth should be at least 2');
+                assert(analysis.depth === 3, 'H, CX and measurement should give depth 3');
                 assert(analysis.gateCount >= 4, 'Should have at least 4 gates');
             }
         },
@@ -553,6 +553,29 @@ const tests = {
 
                 assert(analysis.executionCost > 0, 'Should have execution cost');
                 assert(analysis.executionCost >= 11, 'H(1) + CX(10) = 11');
+            }
+        },
+        {
+            name: 'Depth follows gates that wait for other qubits',
+            test: () => {
+                const metrics = new CircuitMetrics();
+                const chain = new QuantumCircuit(3);
+                chain.h(0).cx(0, 1).cx(1, 2);
+                assert(metrics.calculateDepth(chain.gates) === 3, 'A chain of CNOTs has depth 3');
+                assert(metrics.calculateTwoQubitDepth(chain.gates) === 2);
+
+                const phases = new QuantumCircuit(2);
+                phases.t(0).cx(0, 1).tdg(1);
+                assert(metrics.calculateTDepth(phases.gates) === 2, 'T and T† are on one path');
+            }
+        },
+        {
+            name: 'Barriers do not count as gates',
+            test: () => {
+                const circuit = new QuantumCircuit(2);
+                circuit.h(0).barrier().h(0);
+                const analysis = new CircuitMetrics().calculateAll(circuit);
+                assert(analysis.depth === 2 && analysis.gateCount === 2 && analysis.executionCost === 2);
             }
         }
     ],
@@ -582,6 +605,74 @@ const tests = {
                 const globalCircuit = network.toCircuit();
                 assert(globalCircuit !== null, 'Should create global circuit');
                 assert(globalCircuit.numQubits === 2, 'Should have 2 qubits');
+                const { probabilities } = globalCircuit.run();
+                assertApprox(probabilities[0b00], 0.5, 1e-9, 'The Bell state of the node should be kept');
+                assertApprox(probabilities[0b11], 0.5, 1e-9);
+            }
+        },
+        {
+            name: 'Every gate of a node circuit is kept',
+            test: () => {
+                const params = { theta: 0.7, phi: -1.1, lambda: 2.3, gamma: 0.4 };
+                const network = new QuantumNetwork('TestNet');
+                network.addNode('Alice', 1).circuit.h(0);
+                const bob = network.addNode('Bob', 3);
+                bob.circuit.h(0).h(1).h(2);
+                [QuantumGates.getSingleQubitGates(), QuantumGates.getTwoQubitGates(), QuantumGates.getThreeQubitGates()]
+                    .forEach((names, i) => names.forEach((name, k) =>
+                        bob.circuit.addGate(name, -1, [[k % 3], [(k + 1) % 3, k % 3], [2, 0, 1]][i], { params })));
+
+                // Alice is in |+⟩ on qubit 0, Bob has the qubits 1 to 3
+                const all = network.toCircuit().run().stateVector;
+                bob.circuit.run().stateVector.forEach((a, k) =>
+                    assertComplexApprox(all[k << 1], ComplexMath.scale(a, Math.SQRT1_2), 1e-9));
+            }
+        },
+        {
+            name: 'Entangled qubits of two nodes',
+            test: () => {
+                const network = new QuantumNetwork('TestNet');
+                const alice = network.addNode('Alice', 2);
+                const bob = network.addNode('Bob', 1);
+                network.entangle(alice.id, 1, bob.id, 0);
+                alice.circuit.measure(1, 1);
+                bob.circuit.x(0).measure(0, 0);
+
+                const { probabilities, measurements } = network.toCircuit().run();
+                assertApprox(probabilities[0b010], 0.5, 1e-9, 'X on one qubit turns Φ+ into Ψ+');
+                assertApprox(probabilities[0b100], 0.5, 1e-9);
+                assert(measurements['creg[1]'] !== measurements['creg[2]'], 'Each node should have its own bits');
+            }
+        },
+        {
+            name: 'Network JSON keeps node IDs, circuits and entanglements',
+            test: () => {
+                const network = new QuantumNetwork('TestNet');
+                const first = network.addNode('First', 1);
+                const alice = network.addNode('Alice', 2);
+                const bob = network.addNode('Bob', 1);
+                network.removeNode(first.id);
+                network.entangle(alice.id, 0, bob.id, 0);
+                alice.circuit.x(1).cx(1, 0);
+
+                const json = JSON.parse(JSON.stringify(network.toJSON()));
+                delete json.nextNodeId;
+                const copy = QuantumNetwork.fromJSON(json);
+                assertApprox(copy.toCircuit().run().probabilities[0b011], 0.5, 1e-9);
+                assert(copy.addNode('New', 1).id === 3, 'New nodes should not reuse an ID');
+            }
+        },
+        {
+            name: 'Invalid entanglements throw errors',
+            test: () => {
+                const network = new QuantumNetwork('TestNet');
+                const alice = network.addNode('Alice', 2);
+                const bob = network.addNode('Bob', 2);
+                assertThrows(() => network.entangle(alice.id, 2, bob.id, 0), 'out of range');
+                assertThrows(() => network.entangle(alice.id, -1, bob.id, 0), 'out of range');
+                assertThrows(() => network.entangle(alice.id, 0, alice.id, 0), 'with itself');
+                network.entangle(alice.id, 0, bob.id, 0);
+                assertThrows(() => network.entangle(alice.id, 0, bob.id, 1), 'already entangled');
             }
         }
     ],
@@ -631,6 +722,30 @@ const tests = {
 
                 assertApprox(bloch.x, 1.0, 0.001, 'X should be 1');
                 assertApprox(bloch.z, 0.0, 0.001, 'Z should be 0');
+            }
+        },
+        {
+            name: 'Calculate Bloch vector for |+i⟩',
+            test: () => {
+                const calc = new BlochSphereCalculator();
+                const circuit = new QuantumCircuit(1);
+                const { stateVector } = circuit.h(0).s(0).run();
+                const bloch = calc.stateVectorToBlochVector(stateVector);
+                assertApprox(bloch.y, 1.0, 1e-9, 'Y should be 1');
+                assert(calc.identifyState(bloch) === '|+i⟩', 'Should identify |+i⟩');
+                assertApprox(calc.computeAllBlochVectors(stateVector, 1)[0].y, 1.0, 1e-9);
+            }
+        },
+        {
+            name: 'Bloch vectors of several qubits',
+            test: () => {
+                const calc = new BlochSphereCalculator();
+                const circuit = new QuantumCircuit(3);
+                circuit.h(0).cx(0, 2).rx(-0.8, 1);
+                const vectors = calc.computeAllBlochVectors(circuit.run().stateVector, 3);
+                assertApprox(vectors[0].purity, 0, 1e-9, 'An entangled qubit is in the center');
+                assertApprox(vectors[1].y, Math.sin(0.8), 1e-9, 'RX(-θ) turns towards +y');
+                assertApprox(vectors[1].z, Math.cos(0.8), 1e-9);
             }
         },
         {
