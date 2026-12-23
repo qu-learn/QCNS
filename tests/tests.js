@@ -335,6 +335,34 @@ const tests = {
                 const results = circuit.run();
                 assertApprox(results.probabilities['100'], 1.0, 0.001, 'CCX does not flip when one control is 0');
             }
+        },
+        {
+            name: 'Toffoli truth table for every wire order',
+            test: () => {
+                for (const [a, b, target] of [[0, 1, 2], [2, 1, 0], [0, 2, 1], [1, 2, 0]]) {
+                    for (let input = 0; input < 8; input++) {
+                        const circuit = new QuantumCircuit(3);
+                        for (let q = 0; q < 3; q++) if ((input >> q) & 1) circuit.x(q);
+                        circuit.ccx(a, b, target);
+                        const both = (input >> a) & (input >> b) & 1;
+                        const expected = input ^ (both << target);
+                        assertApprox(circuit.run().probabilities[expected], 1.0, 1e-9,
+                            `ccx(${a}, ${b}, ${target}) on ${input} should give ${expected}`);
+                    }
+                }
+            }
+        },
+        {
+            name: 'Fredkin swaps only when the control is 1',
+            test: () => {
+                const on = new QuantumCircuit(3);
+                on.x(2).x(0).cswap(2, 0, 1);
+                assertApprox(on.run().probabilities[0b110], 1.0, 1e-9, 'Control 1 should swap');
+
+                const off = new QuantumCircuit(3);
+                off.x(0).cswap(2, 0, 1);
+                assertApprox(off.run().probabilities[0b001], 1.0, 1e-9, 'Control 0 should not swap');
+            }
         }
     ],
 
