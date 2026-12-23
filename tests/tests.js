@@ -1000,6 +1000,79 @@ const tests = {
         }
     ],
 
+    'Measurement': [
+        {
+            name: 'Entangled qubits give matching results',
+            test: () => {
+                for (let i = 0; i < 50; i++) {
+                    const circuit = new QuantumCircuit(2, 2);
+                    const { measurements } = circuit.h(0).cx(0, 1).measure_all().run();
+                    assert(measurements['creg[0]'] === measurements['creg[1]'], 'A Bell pair should agree');
+                }
+            }
+        },
+        {
+            name: 'Measurements at the end leave the state unchanged',
+            test: () => {
+                const circuit = new QuantumCircuit(2, 2);
+                const results = circuit.h(0).cx(0, 1).barrier().measure_all().run();
+                assertApprox(results.probabilities[0b00], 0.5, 1e-9);
+                assertComplexApprox(results.stateVector[0b11], { re: Math.SQRT1_2, im: 0 });
+                assert(results.midCircuitMeasurement === false);
+            }
+        },
+        {
+            name: 'A measurement between two H gates destroys the interference',
+            test: () => {
+                const circuit = new QuantumCircuit(1, 1);
+                const results = circuit.h(0).measure(0, 0).h(0).run();
+                assertApprox(results.probabilities[0], 0.5, 1e-9);
+                assertApprox(results.probabilities[1], 0.5, 1e-9);
+                assert(results.midCircuitMeasurement === true);
+                assert(results.unitaryMatrix === null, 'Such a circuit has no unitary matrix');
+
+                // The returned state is the one after the measured outcome
+                const sign = results.measurements['creg[0]'] ? -1 : 1;
+                assertComplexApprox(results.stateVector[1], { re: sign * Math.SQRT1_2, im: 0 });
+            }
+        },
+        {
+            name: 'The last measurement of a classical bit counts',
+            test: () => {
+                const circuit = new QuantumCircuit(2, 1);
+                circuit.x(0).x(0).measure(0, 0).x(1).measure(1, 0);
+                assert(circuit.run().measurements['creg[0]'] === 1, 'q1 is measured last');
+
+                const reused = new QuantumCircuit(1, 2);
+                reused.x(0).measure(0, 0).x(0).measure(0, 1);
+                const { measurements } = reused.run();
+                assert(measurements['creg[0]'] === 1 && measurements['creg[1]'] === 0);
+            }
+        },
+        {
+            name: 'Shots are counted',
+            test: () => {
+                const circuit = new QuantumCircuit(3, 2);
+                const { counts, shots } = circuit.h(2).cx(2, 0).measure(2, 1).measure(0, 0).run(2000);
+                assert(shots === 2000 && Object.keys(counts).sort().join() === '00,11', JSON.stringify(counts));
+                assert(counts['00'] + counts['11'] === 2000);
+                assertApprox(counts['00'], 1000, 200, 'About half of the shots should give 00');
+
+                assert(new QuantumCircuit(3).x(0).run(10).counts['001'] === 10, 'Without measurements all qubits count');
+                assertThrows(() => new QuantumCircuit(1).run(-5), 'positive integer');
+            }
+        },
+        {
+            name: 'State of the last run',
+            test: () => {
+                const circuit = new QuantumCircuit(2);
+                circuit.x(1).run();
+                assertApprox(circuit.getProbabilities()[0b10], 1.0, 1e-9);
+                assertComplexApprox(circuit.getState()[0b10], { re: 1, im: 0 });
+            }
+        }
+    ],
+
     'Unitary Matrix': [
         {
             name: 'First column is the final state',
