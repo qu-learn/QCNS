@@ -5,8 +5,12 @@
  */
 
 import { CircuitSerializer } from '../../lib/utils/CircuitSerializer.js';
+import { CircuitBuilder } from '../../lib/utils/CircuitBuilder.js';
 import { FileExporter } from '../utils/FileExporter.js';
 import { FileImporter } from '../utils/FileImporter.js';
+import { showNotification } from '../utils/Notifications.js';
+
+const NODE_RADIUS = 30;
 
 class NetworkSimulator {
     constructor() {
@@ -20,6 +24,7 @@ class NetworkSimulator {
 
         // Initialize utility modules
         this.circuitSerializer = new CircuitSerializer();
+        this.circuitBuilder = new CircuitBuilder();
         this.fileExporter = new FileExporter();
         this.fileImporter = new FileImporter();
 
@@ -75,6 +80,10 @@ class NetworkSimulator {
         const closeNodeEditorBtn = document.getElementById('close-node-editor-btn');
         if (closeNodeEditorBtn) closeNodeEditorBtn.addEventListener('click', () => this.closeNodeEditor());
 
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && this.isNodeEditorOpen()) this.closeNodeEditor();
+        });
+
         // Event delegation for node list (since it's dynamically generated)
         const nodeList = document.getElementById('node-list');
         if (nodeList) {
@@ -116,25 +125,39 @@ class NetworkSimulator {
         }
     }
 
-    closeNodeEditor() {
+    isNodeEditorOpen() {
         const modal = document.getElementById('node-editor-modal');
-        if (modal) modal.classList.remove('active');
+        return Boolean(modal && modal.classList.contains('active'));
+    }
+
+    closeNodeEditor() {
+        if (!this.isNodeEditorOpen()) return;
+
+        document.getElementById('node-editor-modal').classList.remove('active');
+        if (this.openEditor) {
+            this.openEditor.destroy();
+            this.openEditor = null;
+        }
+
+        // Back to the node in the list
+        const editBtn = document.querySelector(`.node-item[data-node-id="${this.editedNodeId}"] .btn-primary`);
+        if (editBtn) editBtn.focus({ preventScroll: true });
     }
 
     addNode() {
         const nameInput = document.getElementById('node-name');
         const qubitsInput = document.getElementById('node-qubits');
 
-        const name = nameInput.value.trim() || `Node${this.nodes.length}`;
-        const qubits = parseInt(qubitsInput.value) || 2;
+        const name = nameInput.value.trim() || `Node${this.network.nextNodeId}`;
+        const qubits = qubitsInput.value === '' ? 2 : Number(qubitsInput.value);
 
-        if (qubits < 1 || qubits > 10) {
+        if (!Number.isInteger(qubits) || qubits < 1 || qubits > 10) {
             this.showNotification('Number of qubits must be between 1 and 10', 'error');
             return;
         }
 
         // Create network node - returns the NODE OBJECT, not just ID
-        const position = this.calculateNodePosition(this.nodes.length);
+        const position = this.calculateNodePosition(this.nodes);
         const nodeObject = this.network.addNode(name, qubits, position);
 
         // IMPORTANT: Get the ID from the returned node object
@@ -167,18 +190,25 @@ class NetworkSimulator {
         this.showNotification(`Node "${name}" added with ${qubits} qubits`, 'success');
     }
 
-    calculateNodePosition(index) {
+    /**
+     * Find a free place on the canvas: first on an outer circle, then on an inner one
+     */
+    calculateNodePosition(nodes) {
         const canvasWidth = this.canvas ? this.canvas.width : 500;
         const canvasHeight = this.canvas ? this.canvas.height : 400;
-        const radius = Math.min(canvasWidth, canvasHeight) * 0.3;
-        const angle = (index * 2 * Math.PI) / Math.max(this.nodes.length + 1, 3);
-        const centerX = canvasWidth / 2;
-        const centerY = canvasHeight / 2;
+        const size = Math.min(canvasWidth, canvasHeight);
+        const angles = [0, 120, 240, 60, 180, 300, 30, 150, 270, 90, 210, 330];
+        const places = [
+            ...angles.map(angle => ({ angle, radius: size * 0.4 })),
+            ...[0, 72, 144, 216, 288].map(angle => ({ angle, radius: size * 0.19 }))
+        ].map(({ angle, radius }) => ({
+            x: canvasWidth / 2 + radius * Math.cos(angle * Math.PI / 180),
+            y: canvasHeight / 2 + radius * Math.sin(angle * Math.PI / 180)
+        }));
 
-        return {
-            x: centerX + radius * Math.cos(angle),
-            y: centerY + radius * Math.sin(angle)
-        };
+        const isFree = place => nodes.every(({ position }) =>
+            Math.hypot(position.x - place.x, position.y - place.y) > 2 * NODE_RADIUS);
+        return places.find(isFree) || places[nodes.length % places.length];
     }
 
     updateNodeList() {
@@ -194,16 +224,16 @@ class NetworkSimulator {
             <div class="node-item ${String(node.id) === String(this.selectedNodeId) ? 'active' : ''}"
                  data-node-id="${node.id}">
                 <div>
-                    <strong>${node.name}</strong>
+                    <strong>${this.escapeHtml(node.name)}</strong>
                     <div style="font-size: 0.85rem; color: var(--text-secondary);">
                         ${node.qubits} qubit${node.qubits > 1 ? 's' : ''}
                     </div>
                 </div>
                 <div style="display: flex; gap: 5px;">
-                    <button class="btn btn-primary btn-small">
+                    <button class="btn btn-primary btn-small" aria-label="Edit circuit of ${this.escapeHtml(node.name)}">
                         Edit Circuit
                     </button>
-                    <button class="btn btn-error btn-small">
+                    <button class="btn btn-error btn-small" aria-label="Remove ${this.escapeHtml(node.name)}">
                         Remove
                     </button>
                 </div>
@@ -256,18 +286,22 @@ class NetworkSimulator {
             return;
         }
 
-        title.textContent = `Edit Circuit for ${node.name} (${node.qubits} qubits)`;
+        title.textContent = this.getEditorTitle(node);
 
         // Create unique container ID for this node's circuit editor
         const editorId = `node-circuit-editor-${nodeId}`;
-        content.innerHTML = `<div id="${editorId}" style="min-width: 800px;"></div>`;
+        content.innerHTML = `<div id="${editorId}"></div>`;
 
         // Show modal with active class
+        this.editedNodeId = node.id;
         modal.classList.add('active');
+        document.getElementById('close-node-editor-btn')?.focus();
 
         // INSTANTIATE NEW CircuitComponent for this node
         // This is the key: each node gets its own isolated circuit editor instance
         setTimeout(() => {
+            if (!this.isNodeEditorOpen()) return; // Closed again
+
             // Check if CircuitComponent is available
             if (typeof CircuitComponent === 'undefined') {
                 console.error('CircuitComponent class not found!');
@@ -291,11 +325,13 @@ class NetworkSimulator {
                         // Update both local and network circuits to keep them in sync
                         node.circuit = updatedCircuit;
                         this.updateNetworkNodeCircuit(nodeId, updatedCircuit);
+                        this.updateNodeQubits(node, updatedCircuit.numQubits);
                     }
                 });
 
                 // Store reference to component for this node
                 this.nodeEditorComponents[nodeId] = componentInstance;
+                this.openEditor = componentInstance;
                 console.log('CircuitComponent created successfully');
             } catch (error) {
                 console.error('Error creating CircuitComponent:', error);
@@ -321,6 +357,35 @@ class NetworkSimulator {
         } else {
             console.error('Could not find network node:', numericNodeId, 'Available keys:', Array.from(this.network.nodes.keys()));
         }
+    }
+
+    getEditorTitle(node) {
+        return `Edit Circuit for ${node.name} (${node.qubits} qubit${node.qubits > 1 ? 's' : ''})`;
+    }
+
+    /**
+     * Follow a change of the number of qubits in the editor of a node
+     */
+    updateNodeQubits(node, qubits) {
+        if (node.qubits === qubits) return;
+
+        node.qubits = qubits;
+        this.network.getNode(node.id).qubits = qubits;
+
+        // Entanglements of qubits that are gone
+        const isLost = e => (e.node1Id === node.id && e.qubit1 >= qubits) || (e.node2Id === node.id && e.qubit2 >= qubits);
+        const lost = this.entanglements.filter(isLost);
+        lost.forEach(e => this.network.removeEntanglement(e.id));
+        this.entanglements = this.entanglements.filter(e => !isLost(e));
+        if (lost.length > 0) {
+            this.showNotification('Entanglement of a removed qubit was removed too', 'warning');
+        }
+
+        const title = document.getElementById('node-editor-title');
+        if (title) title.textContent = this.getEditorTitle(node);
+        this.updateNodeList();
+        this.updateEntanglementList();
+        this.redrawCanvas();
     }
 
     removeNode(nodeId) {
@@ -393,8 +458,10 @@ class NetworkSimulator {
             return;
         }
 
-        if (qubit1 < 0 || qubit1 >= node1.qubits || qubit2 < 0 || qubit2 >= node2.qubits) {
-            this.showNotification('Invalid qubit indices', 'error');
+        const isValid = (qubit, node) => qubit >= 0 && qubit < node.qubits; // false for NaN
+        if (!isValid(qubit1, node1) || !isValid(qubit2, node2)) {
+            this.showNotification(`Invalid qubit indices: ${node1.name} has qubits 0 to ${node1.qubits - 1}, ` +
+                `${node2.name} has qubits 0 to ${node2.qubits - 1}`, 'error');
             return;
         }
 
@@ -404,7 +471,13 @@ class NetworkSimulator {
 
         console.log('Adding entanglement with numeric IDs:', numericNode1Id, numericNode2Id);
 
-        const entanglement = this.network.addEntanglement(numericNode1Id, qubit1, numericNode2Id, qubit2, 'EPR');
+        let entanglement;
+        try {
+            entanglement = this.network.addEntanglement(numericNode1Id, qubit1, numericNode2Id, qubit2, 'EPR');
+        } catch (error) {
+            this.showNotification(error.message, 'error');
+            return;
+        }
         const entanglementId = entanglement.id;
 
         // Store locally - use numeric IDs for consistency
@@ -430,11 +503,14 @@ class NetworkSimulator {
         if (!node1Select || !node2Select) return;
 
         const options = this.nodes.map(node =>
-            `<option value="${node.id}">${node.name}</option>`
+            `<option value="${node.id}">${this.escapeHtml(node.name)}</option>`
         ).join('');
 
-        node1Select.innerHTML = '<option value="">Select node</option>' + options;
-        node2Select.innerHTML = '<option value="">Select node</option>' + options;
+        [node1Select, node2Select].forEach(select => {
+            const selected = select.value;
+            select.innerHTML = '<option value="">Select node</option>' + options;
+            select.value = this.nodes.some(node => String(node.id) === selected) ? selected : '';
+        });
     }
 
     updateEntanglementList() {
@@ -447,16 +523,17 @@ class NetworkSimulator {
         }
 
         entanglementList.innerHTML = this.entanglements.map(ent => {
-            const node1 = this.nodes.find(n => n.id === ent.node1Id);
-            const node2 = this.nodes.find(n => n.id === ent.node2Id);
+            const [name1, name2] = [ent.node1Id, ent.node2Id].map(id =>
+                this.escapeHtml(this.nodes.find(n => n.id === id)?.name || `Node ${id}`));
 
             return `
                 <div class="entanglement-pair">
                     <span style="flex: 1;">
-                        <strong>${node1.name}</strong>[q${ent.qubit1}] ⟷ <strong>${node2.name}</strong>[q${ent.qubit2}]
+                        <strong>${name1}</strong>[q${ent.qubit1}] ⟷ <strong>${name2}</strong>[q${ent.qubit2}]
                         <span style="color: var(--text-secondary); font-size: 0.85rem;">(${ent.type})</span>
                     </span>
-                    <button class="btn btn-error btn-tiny" data-ent-id="${ent.id}">
+                    <button class="btn btn-error btn-tiny" data-ent-id="${ent.id}"
+                            aria-label="Remove entanglement of ${name1} and ${name2}">
                         Remove
                     </button>
                 </div>
@@ -500,7 +577,7 @@ class NetworkSimulator {
     drawNode(node) {
         const ctx = this.ctx;
         const pos = node.position;
-        const radius = 30;
+        const radius = NODE_RADIUS;
         const isSelected = String(node.id) === String(this.selectedNodeId);
 
         // Draw circle
@@ -517,7 +594,7 @@ class NetworkSimulator {
         ctx.font = 'bold 12px sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(node.name, pos.x, pos.y - 5);
+        ctx.fillText(node.name, pos.x, pos.y - 5, 2 * radius - 8);
 
         // Draw qubit count
         ctx.font = '10px sans-serif';
@@ -548,37 +625,28 @@ class NetworkSimulator {
     }
 
     handleCanvasClick(e) {
-        const rect = this.canvas.getBoundingClientRect();
-        const x = e.clientX - rect.left;
-        const y = e.clientY - rect.top;
-
-        // Check if clicking on a node
-        const clickedNode = this.nodes.find(node => {
-            const dx = x - node.position.x;
-            const dy = y - node.position.y;
-            return Math.sqrt(dx * dx + dy * dy) <= 30;
-        });
-
+        const clickedNode = this.findNodeAt(e);
         if (clickedNode) {
             this.selectNode(clickedNode.id);
         }
     }
 
     handleCanvasDblClick(e) {
-        const rect = this.canvas.getBoundingClientRect();
-        const x = e.clientX - rect.left;
-        const y = e.clientY - rect.top;
-
-        // Check if double-clicking on a node
-        const clickedNode = this.nodes.find(node => {
-            const dx = x - node.position.x;
-            const dy = y - node.position.y;
-            return Math.sqrt(dx * dx + dy * dy) <= 30;
-        });
-
+        const clickedNode = this.findNodeAt(e);
         if (clickedNode) {
             this.editNodeCircuit(clickedNode.id);
         }
+    }
+
+    /**
+     * Find the node under the mouse, the canvas can be shown larger or smaller than it is
+     */
+    findNodeAt(e) {
+        const canvas = this.canvas;
+        const rect = canvas.getBoundingClientRect();
+        const x = (e.clientX - rect.left - canvas.clientLeft) * canvas.width / canvas.clientWidth;
+        const y = (e.clientY - rect.top - canvas.clientTop) * canvas.height / canvas.clientHeight;
+        return this.nodes.find(({ position }) => Math.hypot(x - position.x, y - position.y) <= NODE_RADIUS);
     }
 
     runSimulation() {
@@ -673,7 +741,7 @@ class NetworkSimulator {
                         name: node.name,
                         qubits: node.qubits,
                         position: node.position,
-                        gateGrid: component ? component.gateGrid : null,
+                        gateGrid: component ? component.gateGrid : this.circuitBuilder.buildGridFromCircuit(node.circuit).gateGrid,
                         circuit: node.circuit.toJSON ? node.circuit.toJSON() : null
                     };
                 }),
@@ -700,74 +768,17 @@ class NetworkSimulator {
                 networkData = result.data;
             }
 
-                    // Clear existing network
-                    this.network = new QuantumNetwork(networkData.name || 'Imported Network');
-                    this.nodes = [];
-                    this.entanglements = [];
-                    this.selectedNodeId = null;
-                    this.nodeEditorComponents = {};
+            if (typeof networkData === 'string') {
+                networkData = JSON.parse(networkData);
+            }
+            if (!networkData.nodes && (networkData.gates || networkData.gateGrid || networkData.circuit)) {
+                throw new Error('This file contains a circuit, not a network');
+            }
 
-                    // Restore nodes
-                    if (networkData.nodes) {
-                        networkData.nodes.forEach(nodeData => {
-                            // Create circuit from JSON or create new one
-                            const circuit = nodeData.circuit ?
-                                QuantumCircuit.fromJSON(nodeData.circuit) :
-                                new QuantumCircuit(nodeData.qubits, nodeData.qubits);
-
-                            // Add node to network
-                            const networkNode = this.network.addNode(nodeData.name, nodeData.qubits, nodeData.position);
-
-                            // Update the network node's circuit
-                            if (this.network.nodes.has(networkNode.id)) {
-                                this.network.nodes.get(networkNode.id).circuit = circuit;
-                            }
-
-                            // Store node data locally
-                            this.nodes.push({
-                                id: networkNode.id,
-                                name: nodeData.name,
-                                qubits: nodeData.qubits,
-                                circuit: circuit,
-                                position: nodeData.position,
-                                component: null,
-                                gateGrid: nodeData.gateGrid || null // Store gate grid for later restoration
-                            });
-                        });
-                    }
-
-                    // Restore entanglements
-                    if (networkData.entanglements) {
-                        networkData.entanglements.forEach(ent => {
-                            try {
-                                const entanglement = this.network.addEntanglement(
-                                    ent.node1Id,
-                                    ent.qubit1,
-                                    ent.node2Id,
-                                    ent.qubit2,
-                                    ent.type || 'EPR'
-                                );
-                                this.entanglements.push({
-                                    id: entanglement.id,
-                                    node1Id: ent.node1Id,
-                                    qubit1: ent.qubit1,
-                                    node2Id: ent.node2Id,
-                                    qubit2: ent.qubit2,
-                                    type: ent.type || 'EPR'
-                                });
-                            } catch (err) {
-                                console.warn('Failed to restore entanglement:', err.message);
-                            }
-                        });
-                    }
-
-                    this.selectedNodeId = networkData.selectedNodeId;
-
-            // Update UI
-            this.updateNodeList();
-            this.updateEntanglementSelects();
-            this.updateEntanglementList();
-            this.redrawCanvas();
+            const skipped = this.loadNetwork(networkData);
+            if (skipped.length > 0) {
+                this.showNotification(`${skipped.length} invalid entanglement(s) skipped: ${skipped[0]}`, 'warning');
+            }
 
             this.showNotification('Network imported successfully', 'success');
         } catch (error) {
@@ -779,8 +790,73 @@ class NetworkSimulator {
         }
     }
 
+    /**
+     * Replace the network by a saved one
+     * @param {Object} data - Data from exportNetworkJSON, getState or QuantumNetwork.toJSON
+     * @returns {Array<string>} Error messages of entanglements that could not be restored
+     */
+    loadNetwork(data) {
+        const network = new QuantumNetwork(data.name || 'QCNS Network');
+        const nodes = [];
+        (data.nodes || []).forEach((nodeData, index) => {
+            const circuit = this.loadNodeCircuit(nodeData);
+            const node = {
+                id: Number.isInteger(nodeData.id) ? nodeData.id : index,
+                name: String(nodeData.name || `Node${index}`),
+                qubits: Math.max(nodeData.qubits || 1, circuit.numQubits),
+                circuit: circuit,
+                position: nodeData.position || this.calculateNodePosition(nodes),
+                component: null
+            };
+            nodes.push(node);
+
+            // The ids are kept because the entanglements refer to them
+            network.nextNodeId = node.id;
+            const networkNode = network.addNode(node.name, node.qubits, node.position);
+            networkNode.circuit = circuit;
+        });
+        network.nextNodeId = Math.max(0, ...nodes.map(node => node.id + 1));
+
+        const skipped = [];
+        const entanglements = [];
+        (data.entanglements || []).forEach(({ node1Id, qubit1, node2Id, qubit2, type = 'EPR' }) => {
+            try {
+                const { id } = network.addEntanglement(node1Id, qubit1, node2Id, qubit2, type);
+                entanglements.push({ id, node1Id, qubit1, node2Id, qubit2, type });
+            } catch (error) {
+                skipped.push(error.message);
+            }
+        });
+
+        this.closeNodeEditor();
+        this.network = network;
+        this.nodes = nodes;
+        this.entanglements = entanglements;
+        this.selectedNodeId = data.selectedNodeId ?? null;
+        this.nodeEditorComponents = {};
+
+        this.updateNodeList();
+        this.updateEntanglementSelects();
+        this.updateEntanglementList();
+        this.redrawCanvas();
+        return skipped;
+    }
+
+    /**
+     * Create the circuit of a saved node
+     */
+    loadNodeCircuit({ circuit, gateGrid, qubits }) {
+        // Files of older versions have the order of control and target only in the gate grid
+        const hasOrder = circuit && circuit.gates.flat().every(gate => !gate || gate.wires);
+        if (gateGrid && gateGrid.length > 0 && !hasOrder) {
+            return this.circuitBuilder.buildCircuitFromGrid(gateGrid, gateGrid.length, gateGrid[0].length);
+        }
+        return circuit ? QuantumCircuit.fromJSON(circuit) : new QuantumCircuit(qubits, qubits);
+    }
+
     getState() {
         return {
+            name: this.network.name,
             nodes: this.nodes.map(n => ({
                 id: n.id,
                 name: n.name,
@@ -795,55 +871,17 @@ class NetworkSimulator {
 
     setState(state) {
         if (!state) return;
+        this.loadNetwork(state);
+    }
 
-        this.clearNetwork();
-
-        // Restore nodes
-        if (state.nodes) {
-            state.nodes.forEach(nodeData => {
-                const circuit = nodeData.circuit ?
-                    QuantumCircuit.fromJSON(nodeData.circuit) :
-                    new QuantumCircuit(nodeData.qubits, nodeData.qubits);
-
-                this.nodes.push({
-                    id: nodeData.id,
-                    name: nodeData.name,
-                    qubits: nodeData.qubits,
-                    circuit: circuit,
-                    position: nodeData.position,
-                    component: null
-                });
-
-                this.network.addNode(nodeData.name, nodeData.qubits, nodeData.position);
-            });
-        }
-
-        // Restore entanglements
-        if (state.entanglements) {
-            state.entanglements.forEach(ent => {
-                this.network.addEntanglement(ent.node1Id, ent.qubit1, ent.node2Id, ent.qubit2, ent.type);
-                this.entanglements.push(ent);
-            });
-        }
-
-        this.selectedNodeId = state.selectedNodeId;
-
-        this.updateNodeList();
-        this.updateEntanglementSelects();
-        this.updateEntanglementList();
-        this.redrawCanvas();
+    escapeHtml(text) {
+        const div = document.createElement('div');
+        div.textContent = text;
+        return div.innerHTML.replace(/"/g, '&quot;');
     }
 
     showNotification(message, type = 'info') {
-        const notification = document.createElement('div');
-        notification.className = `notification ${type}`;
-        notification.textContent = message;
-        document.body.appendChild(notification);
-
-        setTimeout(() => {
-            notification.style.opacity = '0';
-            setTimeout(() => document.body.removeChild(notification), 300);
-        }, 3000);
+        showNotification(message, type);
     }
 }
 
