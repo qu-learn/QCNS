@@ -896,6 +896,29 @@ const tests = {
         }
     ],
 
+    'Unitary Matrix': [
+        {
+            name: 'First column is the final state',
+            test: () => {
+                const circuit = new QuantumCircuit(3);
+                circuit.h(0).ry(0.4, 1).ccx(1, 0, 2).cswap(2, 0, 1).cx(2, 1);
+                const { stateVector, unitaryMatrix } = circuit.run();
+                stateVector.forEach((a, k) => assertComplexApprox(unitaryMatrix[k][0], a, 1e-9));
+            }
+        },
+        {
+            name: 'Toffoli matrix swaps |011⟩ and |111⟩',
+            test: () => {
+                const circuit = new QuantumCircuit(3);
+                circuit.ccx(0, 1, 2);
+                const { unitaryMatrix } = circuit.run();
+                assertComplexApprox(unitaryMatrix[0b111][0b011], { re: 1, im: 0 });
+                assertComplexApprox(unitaryMatrix[0b011][0b111], { re: 1, im: 0 });
+                assertComplexApprox(unitaryMatrix[0b101][0b101], { re: 1, im: 0 });
+            }
+        }
+    ],
+
     'Parameterized Gate Matrices': [
         {
             name: 'Every gate matrix is unitary',
