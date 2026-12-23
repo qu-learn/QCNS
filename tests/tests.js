@@ -309,6 +309,48 @@ const tests = {
         }
     ],
 
+    'Gate Wire Order': [
+        {
+            name: 'CNOT with the control below the target',
+            test: () => {
+                const circuit = new QuantumCircuit(2);
+                circuit.x(1).cx(1, 0);
+                assertApprox(circuit.run().probabilities[0b11], 1.0, 1e-9, 'q1 = 1 should flip q0');
+
+                const other = new QuantumCircuit(2);
+                other.x(0).cx(1, 0);
+                assertApprox(other.run().probabilities[0b01], 1.0, 1e-9, 'q1 = 0 should leave q0 alone');
+            }
+        },
+        {
+            name: 'QASM export keeps control and target',
+            test: () => {
+                const circuit = new QuantumCircuit(2);
+                circuit.cx(1, 0);
+                assert(circuit.qasm().includes('cx q[1], q[0];'), 'Control should come first');
+            }
+        },
+        {
+            name: 'JSON export and import keep control and target',
+            test: () => {
+                const circuit = new QuantumCircuit(2);
+                circuit.x(1).cx(1, 0);
+                const copy = QuantumCircuit.fromJSON(JSON.parse(JSON.stringify(circuit.toJSON())));
+                assertApprox(copy.run().probabilities[0b11], 1.0, 1e-9, 'The copy should act the same');
+            }
+        },
+        {
+            name: 'JSON files without a stored wire order still load',
+            test: () => {
+                const circuit = new QuantumCircuit(2);
+                circuit.x(0).cx(0, 1);
+                const json = JSON.parse(JSON.stringify(circuit.toJSON()));
+                json.gates.forEach(row => row.forEach(gate => { if (gate) delete gate.wires; }));
+                assertApprox(QuantumCircuit.fromJSON(json).run().probabilities[0b11], 1.0, 1e-9);
+            }
+        }
+    ],
+
     'Basic Circuit Operations': [
         {
             name: 'Create circuit with qubits and classical bits',
