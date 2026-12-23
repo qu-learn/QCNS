@@ -34,6 +34,17 @@ function probability(results, label) {
     return results.probabilities[parseInt(label, 2)];
 }
 
+function assertThrows(action, expectedMessage) {
+    let message = null;
+    try {
+        action();
+    } catch (e) {
+        message = e.message;
+    }
+    assert(message !== null, `Expected an error: ${expectedMessage}`);
+    assert(message.includes(expectedMessage), `Expected "${expectedMessage}", got "${message}"`);
+}
+
 async function runTest(name, testFn) {
     const testElement = document.createElement('div');
     testElement.className = 'test-case running';
@@ -717,47 +728,86 @@ const tests = {
     'Error Handling': [
         {
             name: 'Invalid qubit index throws error',
-            test: () => {
-                const circuit = new QuantumCircuit(2, 2);
-                let errorThrown = false;
-
-                try {
-                    circuit.h(5);
-                } catch (e) {
-                    errorThrown = true;
-                }
-
-                assert(errorThrown, 'Should throw error for invalid qubit');
-            }
+            test: () => assertThrows(() => new QuantumCircuit(2, 2).h(5), 'Qubit index 5 out of range')
         },
         {
             name: 'Invalid CNOT target throws error',
-            test: () => {
-                const circuit = new QuantumCircuit(2, 2);
-                let errorThrown = false;
-
-                try {
-                    circuit.cx(0, 5);
-                } catch (e) {
-                    errorThrown = true;
-                }
-
-                assert(errorThrown, 'Should throw error for invalid target');
-            }
+            test: () => assertThrows(() => new QuantumCircuit(2, 2).cx(0, 5), 'Qubit index 5 out of range')
         },
         {
             name: 'Negative qubit index throws error',
+            test: () => assertThrows(() => new QuantumCircuit(2, 2).h(-1), 'Qubit index -1 out of range')
+        },
+        {
+            name: 'Swapped angle and qubit throw error',
+            test: () => assertThrows(() => new QuantumCircuit(1).rx(0, Math.PI / 4), 'out of range')
+        },
+        {
+            name: 'Control equal to target throws error',
+            test: () => assertThrows(() => new QuantumCircuit(2).cx(1, 1), 'same qubit twice')
+        },
+        {
+            name: 'Wrong number of qubits throws error',
+            test: () => assertThrows(() => new QuantumCircuit(3).addGate('cx', -1, [0, 1, 2]), 'needs 2 qubits')
+        },
+        {
+            name: 'Unknown gate throws error',
             test: () => {
-                const circuit = new QuantumCircuit(2, 2);
-                let errorThrown = false;
+                assertThrows(() => new QuantumCircuit(1).addGate('foo', -1, 0), 'Unknown gate: foo');
+                assertThrows(() => new QuantumCircuit(1).addGate('constructor', -1, 0), 'Unknown gate');
+            }
+        },
+        {
+            name: 'Classical bit out of range throws error',
+            test: () => {
+                assertThrows(() => new QuantumCircuit(2, 1).measure(1, 1), 'out of range');
+                assertThrows(() => new QuantumCircuit(2, 1).measure(0), 'out of range');
+            }
+        }
+    ],
 
-                try {
-                    circuit.h(-1);
-                } catch (e) {
-                    errorThrown = true;
-                }
-
-                assert(errorThrown, 'Should throw error for negative qubit');
+    'Gate Placement': [
+        {
+            name: 'Gates are placed in the first free column',
+            test: () => {
+                const circuit = new QuantumCircuit(3);
+                circuit.h(0).h(1).h(2).cx(0, 2).x(1);
+                assert(circuit.numCols() === 2, `Expected 2 columns, got ${circuit.numCols()}`);
+                assert(circuit.gates[1][1].name === 'x', 'X should share the column of the CNOT');
+            }
+        },
+        {
+            name: 'A gate placed on a CNOT replaces all of it',
+            test: () => {
+                const circuit = new QuantumCircuit(2);
+                circuit.addGate('cx', 0, [0, 1]);
+                circuit.addGate('x', 0, 1);
+                assert(circuit.gates[0][0] === null, 'The control should be gone too');
+                assertApprox(circuit.run().probabilities[0b10], 1.0, 1e-9);
+            }
+        },
+        {
+            name: 'Gate names from the editor are accepted',
+            test: () => {
+                const circuit = new QuantumCircuit(3);
+                circuit.addGate('I', -1, 0);
+                circuit.addGate('CNOT', -1, [0, 1]);
+                circuit.addGate('Sdg', -1, 0);
+                circuit.addGate('Barrier', -1, [0, 1, 2]);
+                const names = circuit.gates[0].map(gate => gate.name).join(' ');
+                assert(names === 'id cx sdg barrier', `Got ${names}`);
+            }
+        },
+        {
+            name: 'JSON copy does not share gates with the original',
+            test: () => {
+                const circuit = new QuantumCircuit(2);
+                circuit.h(0).cx(0, 1);
+                const copy = QuantumCircuit.fromJSON(circuit.toJSON());
+                copy.x(0);
+                copy.gates[0][0].name = 'x';
+                assert(circuit.numCols() === 2 && circuit.gates[0][0].name === 'h', 'The original should not change');
+                assert(copy.gates[0][1] === copy.gates[1][1], 'A CNOT should be one object');
             }
         }
     ],
@@ -768,13 +818,65 @@ const tests = {
             test: () => {
                 const builder = new CircuitBuilder();
                 const gateGrid = [
-                    [{ name: 'H' }, null, { name: 'measure' }],
-                    [{ name: 'CNOT', target: 1 }, null, { name: 'measure' }]
+                    [{ name: 'H' }, { name: 'CNOT', control: true, target: 1 }, { name: 'measure' }],
+                    [null, { name: 'CNOT', control: false, source: 0 }, { name: 'measure' }]
                 ];
 
                 const circuit = builder.buildCircuitFromGrid(gateGrid, 2, 3);
                 assert(circuit !== null, 'Should create circuit');
                 assert(circuit.numQubits === 2, 'Should have 2 qubits');
+                assertApprox(circuit.run().probabilities[0b11], 0.5, 1e-9, 'Should be a Bell state');
+            }
+        },
+        {
+            name: 'Toffoli with the second control above the first',
+            test: () => {
+                const gateGrid = [
+                    [{ name: 'X' }, { name: 'CCX', control: true, source: 2, target: 1 }],
+                    [null, { name: 'CCX', control: false, sources: [2, 0] }],
+                    [{ name: 'X' }, { name: 'CCX', control: true, control2: 0, target: 1 }]
+                ];
+                const circuit = new CircuitBuilder().buildCircuitFromGrid(gateGrid, 3, 2);
+                assertApprox(circuit.run().probabilities[0b111], 1.0, 1e-9);
+            }
+        },
+        {
+            name: 'Identity, √X, phase and barrier from the grid',
+            test: () => {
+                const barrier = { name: 'Barrier', isBarrier: true };
+                const gateGrid = [
+                    [{ name: 'I' }, barrier, { name: 'H' }, { name: 'P', param: Math.PI }, { name: 'H' }],
+                    [{ name: 'SX' }, barrier, { name: 'SX' }, null, null]
+                ];
+                const circuit = new CircuitBuilder().buildCircuitFromGrid(gateGrid, 2, 5);
+                assertApprox(circuit.run().probabilities[0b11], 1.0, 1e-9);
+            }
+        },
+        {
+            name: 'Circuit to grid and back gives the same circuit',
+            test: () => {
+                const circuit = new QuantumCircuit(3, 3);
+                circuit.h(2).ry(0.3, 1).cx(2, 0).cswap(1, 2, 0).barrier([0, 1]).cp(0.7, 1, 0).cu(0.1, 0.2, 0.3, 0.4, 2, 1);
+                circuit.addGate('u2', -1, 0, { params: { phi: 0.5, lambda: -0.6 } });
+                circuit.barrier().measure(2, 0).measure(0, 1);
+                const builder = new CircuitBuilder();
+                const { gateGrid, numQubits, numDepth } = builder.buildGridFromCircuit(circuit);
+                assert(builder.validateGateGrid(gateGrid, numQubits, numDepth).valid, 'The grid should be valid');
+
+                const copy = builder.buildCircuitFromGrid(JSON.parse(JSON.stringify(gateGrid)), numQubits, numDepth);
+                const describe = c => JSON.stringify(c.getOperations().map(op => [op.gate.name, op.wires, op.gate.options]));
+                assert(describe(copy) === describe(circuit), `${describe(copy)} should be ${describe(circuit)}`);
+            }
+        },
+        {
+            name: 'Invalid gate grids are reported',
+            test: () => {
+                const builder = new CircuitBuilder();
+                const errorsOf = cell => builder.validateGateGrid([[cell], [null]], 2, 1).errors.length;
+                assert(errorsOf({ name: 'CNOT', target: 0 }) === 1, 'A gate cannot be its own target');
+                assert(errorsOf({ name: 'CNOT' }) === 1, 'A CNOT needs a target');
+                assert(errorsOf({ name: 'foo' }) === 1, 'Unknown names should be reported');
+                assertThrows(() => builder.buildCircuitFromGrid([[{ name: 'CNOT' }], [null]], 2, 1), 'has no target');
             }
         },
         {
@@ -981,16 +1083,15 @@ const tests = {
             name: 'Missing and unreadable parameters throw errors',
             test: () => {
                 const simulator = new QuantumSimulator();
-                for (const params of [{}, { theta: NaN }, { theta: 'two' }]) {
+                const cases = [
+                    [{}, 'Missing parameter theta'],
+                    [{ theta: NaN }, 'not a number'],
+                    [{ theta: 'two' }, 'unknown name "two"']
+                ];
+                for (const [params, message] of cases) {
                     const circuit = new QuantumCircuit(1);
                     circuit.addGate('rx', -1, 0, { params });
-                    let message = '';
-                    try {
-                        simulator.simulate(circuit);
-                    } catch (e) {
-                        message = e.message;
-                    }
-                    assert(message !== '', `rx with ${JSON.stringify(params)} should throw`);
+                    assertThrows(() => simulator.simulate(circuit), message);
                 }
             }
         }
