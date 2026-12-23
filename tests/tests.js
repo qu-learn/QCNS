@@ -896,6 +896,81 @@ const tests = {
         }
     ],
 
+    'Parameterized Gate Matrices': [
+        {
+            name: 'Every gate matrix is unitary',
+            test: () => {
+                const simulator = new QuantumSimulator();
+                const params = { theta: 0.7, phi: -1.1, lambda: 2.3, gamma: 0.4 };
+                for (const name of QuantumGates.getGateNames()) {
+                    if (!QuantumGates.getGate(name).matrix) continue;
+                    const matrix = simulator.getGateMatrix({ name, options: { params } });
+                    const adjoint = matrix.map((row, i) => row.map((_, j) => ComplexMath.conjugate(matrix[j][i])));
+                    ComplexMath.multiplyMatrices(matrix, adjoint).forEach((row, i) => row.forEach((value, j) => {
+                        assertComplexApprox(value, { re: i === j ? 1 : 0, im: 0 }, 1e-9);
+                    }));
+                }
+            }
+        },
+        {
+            name: 'SX * SX = X',
+            test: () => {
+                const circuit = new QuantumCircuit(1);
+                circuit.sx(0).sx(0);
+                assertComplexApprox(circuit.run().stateVector[1], { re: 1, im: 0 }, 1e-9);
+            }
+        },
+        {
+            name: 'U3 matches RZ, RY and RZ',
+            test: () => {
+                const [theta, phi, lambda] = [0.7, -1.1, 2.3];
+                const simulator = new QuantumSimulator();
+                const u3 = new QuantumCircuit(1);
+                u3.h(0).addGate('u3', -1, 0, { params: { theta, phi, lambda } });
+                const turns = new QuantumCircuit(1);
+                turns.h(0).rz(lambda, 0).ry(theta, 0).rz(phi, 0);
+
+                // The rotations give the same state with the phase -(phi + lambda) / 2
+                const phase = ComplexMath.exp((phi + lambda) / 2);
+                const expected = simulator.simulate(turns).stateVector.map(a => ComplexMath.multiply(a, phase));
+                simulator.simulate(u3).stateVector.forEach((a, k) => assertComplexApprox(a, expected[k], 1e-9));
+            }
+        },
+        {
+            name: 'CU applies the relative phase gamma',
+            test: () => {
+                const circuit = new QuantumCircuit(2);
+                circuit.x(0).cu(0, 0, 0, Math.PI / 2, 0, 1);
+                assertComplexApprox(circuit.run().stateVector[0b01], { re: 0, im: 1 }, 1e-9);
+            }
+        },
+        {
+            name: 'Parameters can be written as text',
+            test: () => {
+                const circuit = new QuantumCircuit(1);
+                circuit.rx('π/2', 0).rx('pi/2', 0);
+                assertApprox(circuit.run().probabilities[1], 1.0, 1e-9);
+            }
+        },
+        {
+            name: 'Missing and unreadable parameters throw errors',
+            test: () => {
+                const simulator = new QuantumSimulator();
+                for (const params of [{}, { theta: NaN }, { theta: 'two' }]) {
+                    const circuit = new QuantumCircuit(1);
+                    circuit.addGate('rx', -1, 0, { params });
+                    let message = '';
+                    try {
+                        simulator.simulate(circuit);
+                    } catch (e) {
+                        message = e.message;
+                    }
+                    assert(message !== '', `rx with ${JSON.stringify(params)} should throw`);
+                }
+            }
+        }
+    ],
+
     'Gate Inverses': [
         {
             name: 'S * Sdg = Identity',
