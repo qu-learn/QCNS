@@ -40,6 +40,7 @@ class TabManager {
 
         // Save current tab state
         this.saveCurrentTabState();
+        if (window.networkSimulator) window.networkSimulator.closeNodeEditor();
 
         // Hide all tabs
         document.querySelectorAll('.tab-content').forEach(content => {
@@ -49,6 +50,7 @@ class TabManager {
         // Deactivate all tab buttons
         document.querySelectorAll('.tab-button').forEach(button => {
             button.classList.remove('active');
+            button.removeAttribute('aria-current');
         });
 
         // Show selected tab
@@ -61,13 +63,11 @@ class TabManager {
         const selectedButton = document.querySelector(`.tab-button[data-tab="${tabId}"]`);
         if (selectedButton) {
             selectedButton.classList.add('active');
+            selectedButton.setAttribute('aria-current', 'true');
         }
 
         // Update active tab
         this.activeTab = tabId;
-
-        // Restore tab state if available
-        this.restoreTabState(tabId);
 
         // Trigger tab-specific initialization
         this.onTabActivated(tabId);
@@ -156,6 +156,22 @@ class TabManager {
         }
     }
 
+    /**
+     * Restore what the last visit has left, called once when all components are ready
+     */
+    restoreSavedStates() {
+        // A page that embeds the simulator chooses the circuit itself
+        const isEmbedded = window.parent !== window;
+        Object.keys(this.tabStates).forEach(tabId => {
+            if (isEmbedded && tabId === 'circuit-tab') return;
+            try {
+                this.restoreTabState(tabId);
+            } catch (e) {
+                console.warn(`Could not restore ${tabId}:`, e);
+            }
+        });
+    }
+
     restoreTabState(tabId) {
         const state = this.tabStates[tabId];
         if (!state) return;
@@ -163,9 +179,7 @@ class TabManager {
         switch (tabId) {
             case 'circuit-tab':
                 if (window.mainCircuitComponent && state.gateGrid) {
-                    window.mainCircuitComponent.gateGrid = state.gateGrid;
-                    window.mainCircuitComponent.options.qubits = state.qubits;
-                    window.mainCircuitComponent.options.depth = state.depth;
+                    window.mainCircuitComponent.setGrid(state.gateGrid, state.qubits, state.depth);
                 }
                 break;
             case 'network-tab':
@@ -199,10 +213,10 @@ class TabManager {
             const savedActiveTab = localStorage.getItem('qcns_active_tab');
 
             if (savedStates) {
-                this.tabStates = JSON.parse(savedStates);
+                Object.assign(this.tabStates, JSON.parse(savedStates));
             }
 
-            if (savedActiveTab && savedActiveTab !== this.activeTab) {
+            if (savedActiveTab in this.tabStates) {
                 this.switchTab(savedActiveTab);
             }
         } catch (e) {

@@ -4,6 +4,7 @@
  */
 
 import { KeyboardShortcuts } from './KeyboardShortcuts.js';
+import { showNotification } from './Notifications.js';
 
 class QCNSApp {
     constructor() {
@@ -22,7 +23,9 @@ class QCNSApp {
         this.waitForQCNSLibrary()
             .then(() => {
                 this.setupGlobalErrorHandling();
-                this.initializeComponents();
+                return this.initializeComponents();
+            })
+            .then(() => {
                 this.setupKeyboardShortcuts();
                 this.displayWelcomeMessage();
                 this.initialized = true;
@@ -57,9 +60,9 @@ class QCNSApp {
         });
     }
 
-        initializeComponents() {
+    initializeComponents() {
         // Wait for component classes to be available
-        this.waitForComponentClasses()
+        return this.waitForComponentClasses()
             .then(() => {
                 // Initialize Circuit Component
                 if (typeof CircuitComponent !== 'undefined') {
@@ -76,7 +79,9 @@ class QCNSApp {
                 }
 
                 // Verify other components (they initialize themselves)
-                if (!window.tabManager) {
+                if (window.tabManager) {
+                    window.tabManager.restoreSavedStates();
+                } else {
                     console.warn('TabManager not initialized');
                 }
                 if (!window.networkSimulator) {
@@ -100,8 +105,9 @@ class QCNSApp {
             const maxAttempts = 100; // 5 seconds max (50ms * 100)
 
             const checkClasses = () => {
-                if (typeof CircuitComponent !== 'undefined' &&
-                    typeof QuantumVisualizer !== 'undefined') {
+                // The scripts are loaded in any order
+                if (window.CircuitComponent && window.QuantumVisualizer &&
+                    window.networkSimulator && window.sandbox && window.tabManager) {
                     console.log('Component classes are ready');
                     resolve();
                 } else if (attempts < maxAttempts) {
@@ -118,13 +124,13 @@ class QCNSApp {
 
     setupGlobalErrorHandling() {
         window.addEventListener('error', (event) => {
-            console.error('Global error:', event.error);
-            this.showNotification(`Error: ${event.error.message}`, 'error');
+            console.error('Global error:', event.error || event.message);
+            this.showNotification(`Error: ${event.error?.message || event.message}`, 'error');
         });
 
         window.addEventListener('unhandledrejection', (event) => {
             console.error('Unhandled promise rejection:', event.reason);
-            this.showNotification(`Promise error: ${event.reason}`, 'error');
+            this.showNotification(`Error: ${event.reason?.message || event.reason}`, 'error');
         });
     }
 
@@ -156,8 +162,22 @@ class QCNSApp {
         console.log(this.keyboardShortcuts.getHelpText());
     }
 
+    /**
+     * Get the open editor of a network node, shortcuts then belong to it
+     */
+    getOpenNodeEditor() {
+        const simulator = window.networkSimulator;
+        return simulator && simulator.isNodeEditorOpen() ? simulator.openEditor : null;
+    }
+
     runActiveTabSimulation() {
         if (!window.tabManager) return;
+
+        const nodeEditor = this.getOpenNodeEditor();
+        if (nodeEditor) {
+            nodeEditor.runSimulation();
+            return;
+        }
 
         switch (window.tabManager.activeTab) {
             case 'circuit-tab':
@@ -180,6 +200,12 @@ class QCNSApp {
 
     clearActiveTab() {
         if (!window.tabManager) return;
+
+        const nodeEditor = this.getOpenNodeEditor();
+        if (nodeEditor) {
+            nodeEditor.clearCircuit();
+            return;
+        }
 
         switch (window.tabManager.activeTab) {
             case 'circuit-tab':
@@ -219,19 +245,7 @@ class QCNSApp {
     }
 
     showNotification(message, type = 'info') {
-        const notification = document.createElement('div');
-        notification.className = `notification ${type}`;
-        notification.textContent = message;
-        document.body.appendChild(notification);
-
-        setTimeout(() => {
-            notification.style.opacity = '0';
-            setTimeout(() => {
-                if (notification.parentNode) {
-                    document.body.removeChild(notification);
-                }
-            }, 300);
-        }, 3000);
+        showNotification(message, type);
     }
 
     showCriticalError(message) {

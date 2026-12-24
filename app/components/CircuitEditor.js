@@ -6,8 +6,15 @@
 import { GatePlacementManager } from '../utils/GatePlacementManager.js';
 import { CircuitBuilder } from '../../lib/utils/CircuitBuilder.js';
 import { CircuitSerializer } from '../../lib/utils/CircuitSerializer.js';
+import { QuantumCircuit } from '../../lib/quantum/QuantumCircuit.js';
+import { QuantumGates } from '../../lib/quantum/QuantumGates.js';
+import { GateMapper } from '../../lib/quantum/GateMapper.js';
 import { FileExporter } from '../utils/FileExporter.js';
 import { FileImporter } from '../utils/FileImporter.js';
+import { showNotification } from '../utils/Notifications.js';
+
+const MAX_QUBITS = 10;
+const MAX_DEPTH = 20;
 
 class CircuitComponent {
     constructor(containerId, options = {}) {
@@ -43,8 +50,26 @@ class CircuitComponent {
     }
 
     initialize() {
+        if (this.options.circuit) {
+            this.setCircuit(this.options.circuit);
+        } else {
+            this.initializeGrid();
+            this.rebuild();
+        }
+    }
+
+    /**
+     * Draw the whole component again, the gates in the grid are kept
+     */
+    rebuild() {
+        if (this.visualizer) {
+            this.visualizer.destroy();
+            this.visualizer = null;
+        }
+
         this.render();
         this.attachEventListeners();
+        this.loadCircuitFromGrid();
 
         // Initialize quantum visualizer AFTER render
         if (this.options.showResults) {
@@ -53,10 +78,6 @@ class CircuitComponent {
                 chartBorderColor: 'rgba(59, 130, 246, 1)',
                 showToggle: true
             });
-        }
-
-        if (this.options.circuit) {
-            this.loadCircuitFromInstance();
         }
     }
 
@@ -70,19 +91,18 @@ class CircuitComponent {
             ${this.options.showResults ? '<div id="' + this.containerId + '-visualizer"></div>' : ''}
         `;
         this.container.innerHTML = html;
-        this.initializeGrid();
     }
 
     renderControls() {
         return `
             <div class="circuit-controls">
                 <div class="control-group">
-                    <label>Qubits:</label>
-                    <input type="number" class="qubit-count-input" value="${this.options.qubits}" min="1" max="10">
+                    <label for="${this.containerId}-qubits">Qubits:</label>
+                    <input type="number" id="${this.containerId}-qubits" class="qubit-count-input" value="${this.options.qubits}" min="1" max="${MAX_QUBITS}">
                 </div>
                 <div class="control-group">
-                    <label>Depth:</label>
-                    <input type="number" class="depth-input" value="${this.options.depth}" min="1" max="20">
+                    <label for="${this.containerId}-depth">Depth:</label>
+                    <input type="number" id="${this.containerId}-depth" class="depth-input" value="${this.options.depth}" min="1" max="${MAX_DEPTH}">
                 </div>
                 <button class="btn btn-success run-btn">Run Simulation</button>
                 <button class="btn btn-warning clear-btn">Clear</button>
@@ -141,7 +161,8 @@ class CircuitComponent {
             gateList.forEach(gate => {
                 paletteHtml += `
                     <div class="gate-item">
-                        <div class="gate-button ${gate.class}" draggable="true" data-gate="${gate.name}">
+                        <div class="gate-button ${gate.class}" draggable="true" data-gate="${gate.name}"
+                             role="button" tabindex="0" aria-pressed="false" aria-label="${gate.label} gate">
                             ${gate.name}
                         </div>
                         <div class="gate-label">${gate.label}</div>
@@ -171,7 +192,7 @@ class CircuitComponent {
 
             for (let col = 0; col < this.options.depth; col++) {
                 canvasHtml += `
-                    <div class="gate-slot" data-qubit="${q}" data-column="${col}"></div>
+                    <div class="gate-slot" data-qubit="${q}" data-column="${col}" role="button" tabindex="0"></div>
                 `;
             }
 
@@ -198,6 +219,7 @@ class CircuitComponent {
         gateButtons.forEach(btn => {
             btn.addEventListener('dragstart', (e) => this.handleGateDragStart(e));
             btn.addEventListener('click', (e) => this.handleGateClick(e));
+            btn.addEventListener('keydown', (e) => this.handleActivationKey(e, () => this.handleGateClick(e)));
         });
 
         // Gate slot events
@@ -206,8 +228,16 @@ class CircuitComponent {
             slot.addEventListener('dragover', (e) => this.handleDragOver(e));
             slot.addEventListener('drop', (e) => this.handleDrop(e));
             slot.addEventListener('dragleave', (e) => this.handleDragLeave(e));
+            slot.addEventListener('click', (e) => this.handleSlotClick(e));
             slot.addEventListener('dblclick', (e) => this.handleSlotDoubleClick(e));
+            slot.addEventListener('keydown', (e) => this.handleSlotKey(e));
         });
+
+        // The connections are placed by the position of the slots, which is only known
+        // while the circuit is visible
+        if (this.resizeObserver) this.resizeObserver.disconnect();
+        this.resizeObserver = new ResizeObserver(() => this.redrawConnections());
+        this.resizeObserver.observe(container.querySelector('.circuit-canvas'));
 
         // Control buttons
         if (this.options.showControls) {
@@ -224,8 +254,8 @@ class CircuitComponent {
             if (exportBtn) exportBtn.addEventListener('click', () => this.exportQASM());
             if (exportJsonBtn) exportJsonBtn.addEventListener('click', () => this.exportCircuitJSON());
             if (importBtn) importBtn.addEventListener('click', () => this.importQASM());
-            if (qubitInput) qubitInput.addEventListener('change', (e) => this.updateQubits(parseInt(e.target.value)));
-            if (depthInput) depthInput.addEventListener('change', (e) => this.updateDepth(parseInt(e.target.value)));
+            if (qubitInput) qubitInput.addEventListener('change', (e) => this.updateQubits(Number(e.target.value)));
+            if (depthInput) depthInput.addEventListener('change', (e) => this.updateDepth(Number(e.target.value)));
         }
 
     }
@@ -239,14 +269,27 @@ class CircuitComponent {
     }
 
     handleGateClick(e) {
-        const gateName = e.target.dataset.gate;
-        this.selectedGate = gateName;
+        const button = e.currentTarget;
+        const gateName = button.dataset.gate;
+        const isSelected = this.selectedGate !== gateName;
+        this.selectedGate = isSelected ? gateName : null;
 
         // Visual feedback
-        this.container.querySelectorAll('.gate-button').forEach(btn => btn.classList.remove('selected'));
-        e.target.classList.add('selected');
+        this.container.querySelectorAll('.gate-button').forEach(btn => {
+            btn.classList.toggle('selected', isSelected && btn === button);
+            btn.setAttribute('aria-pressed', String(isSelected && btn === button));
+        });
 
-        this.showNotification(`Selected ${gateName} gate. Click on circuit slots to place.`, 'info');
+        if (isSelected) {
+            this.showNotification(`Selected ${gateName} gate. Click on circuit slots to place.`, 'info');
+        }
+    }
+
+    handleActivationKey(e, action) {
+        if ((e.key === 'Enter' || e.key === ' ') && !e.ctrlKey && !e.metaKey) {
+            e.preventDefault();
+            action();
+        }
     }
 
     handleDragOver(e) {
@@ -264,21 +307,52 @@ class CircuitComponent {
         e.target.classList.remove('drag-over');
 
         const gateName = e.dataTransfer.getData('gate');
-        const qubit = parseInt(e.target.dataset.qubit);
-        const column = parseInt(e.target.dataset.column);
+        if (!gateName) return; // Something else was dropped
 
-        this.placeGate(gateName, qubit, column);
+        this.placeGate(gateName, ...this.getSlotPosition(e.currentTarget));
+    }
+
+    getSlotPosition(slot) {
+        return [parseInt(slot.dataset.qubit), parseInt(slot.dataset.column)];
+    }
+
+    handleSlotClick(e) {
+        const [qubit, column] = this.getSlotPosition(e.currentTarget);
+        if (this.selectedGate && !this.gateGrid[qubit][column]) {
+            this.placeGate(this.selectedGate, qubit, column);
+            this.lastPlacement = { qubit, column, time: Date.now() };
+        }
     }
 
     handleSlotDoubleClick(e) {
-        const qubit = parseInt(e.target.dataset.qubit);
-        const column = parseInt(e.target.dataset.column);
+        const [qubit, column] = this.getSlotPosition(e.currentTarget);
 
-        if (this.gateGrid[qubit][column]) {
+        // The first click of this double click has just placed the gate
+        const last = this.lastPlacement;
+        if (last && last.qubit === qubit && last.column === column && Date.now() - last.time < 600) return;
+
+        this.removeGate(qubit, column);
+    }
+
+    handleSlotKey(e) {
+        const slot = e.currentTarget;
+        const [qubit, column] = this.getSlotPosition(slot);
+        const moves = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] };
+
+        if (e.key === 'Delete' || e.key === 'Backspace') {
+            e.preventDefault();
             this.removeGate(qubit, column);
-        } else if (this.selectedGate) {
-            this.placeGate(this.selectedGate, qubit, column);
+        } else if (moves[e.key]) {
+            e.preventDefault();
+            const next = this.getSlot(qubit + moves[e.key][0], column + moves[e.key][1]);
+            if (next) next.focus();
+        } else {
+            this.handleActivationKey(e, () => this.handleSlotClick(e));
         }
+    }
+
+    getSlot(qubit, column) {
+        return this.container.querySelector(`.gate-slot[data-qubit="${qubit}"][data-column="${column}"]`);
     }
 
     placeGate(gateName, qubit, column) {
@@ -296,113 +370,174 @@ class CircuitComponent {
         // User cancelled
         if (!placement) return;
 
-        // Apply gate placements to grid
+        // Apply gate placements to grid, gates that are in the way are replaced
+        placement.placements.forEach(({ qubit }) => this.clearCells(qubit, column));
         placement.placements.forEach(({ qubit, data }) => {
             this.gateGrid[qubit][column] = data;
             this.updateSlot(qubit, column);
         });
 
         // Draw connections for multi-qubit gates
-        placement.connections.forEach(({ from, to }) => {
-            this.drawConnection(from, to, column);
-        });
+        this.redrawConnections();
 
         // Notify circuit change
-        if (this.options.onCircuitChange) {
-            this.options.onCircuitChange(this.buildCircuit());
-        }
+        this.notifyChange();
     }
 
     removeGate(qubit, column) {
+        if (!this.gateGrid[qubit][column]) return;
+
+        this.clearCells(qubit, column);
+        this.redrawConnections();
+        this.notifyChange();
+    }
+
+    /**
+     * Empty all grid cells of the gate at a position
+     */
+    clearCells(qubit, column) {
+        this.getGateQubits(qubit, column).forEach(q => {
+            this.gateGrid[q][column] = null;
+            this.updateSlot(q, column);
+        });
+    }
+
+    /**
+     * Get all qubits of the gate at a position
+     */
+    getGateQubits(qubit, column) {
         const gate = this.gateGrid[qubit][column];
-        if (!gate) return;
+        if (!gate) return [];
 
-        // Remove multi-qubit gate from all qubits
-        if (gate.target !== undefined) {
-            this.gateGrid[gate.target][column] = null;
-            this.updateSlot(gate.target, column);
-        }
-        if (gate.source !== undefined) {
-            this.gateGrid[gate.source][column] = null;
-            this.updateSlot(gate.source, column);
-        }
-        if (gate.control2 !== undefined) {
-            this.gateGrid[gate.control2][column] = null;
-            this.updateSlot(gate.control2, column);
-        }
-        if (gate.sources) {
-            gate.sources.forEach(s => {
-                this.gateGrid[s][column] = null;
-                this.updateSlot(s, column);
-            });
-        }
+        const linked = gate.isBarrier
+            ? this.gateGrid.map((_, q) => q)
+            : [gate.target, gate.source, gate.control2, ...(gate.sources || [])];
+        const isPart = q => this.gateGrid[q] && this.gateGrid[q][column] && this.gateGrid[q][column].name === gate.name;
+        return [...new Set([qubit, ...linked.filter(isPart)])];
+    }
 
-        this.gateGrid[qubit][column] = null;
-        this.updateSlot(qubit, column);
-        this.removeConnection(column);
-
+    notifyChange() {
         if (this.options.onCircuitChange) {
             this.options.onCircuitChange(this.buildCircuit());
         }
     }
 
     updateSlot(qubit, column) {
-        const slot = this.container.querySelector(`.gate-slot[data-qubit="${qubit}"][data-column="${column}"]`);
+        const slot = this.getSlot(qubit, column);
         if (!slot) return;
 
         const gate = this.gateGrid[qubit][column];
+        slot.className = 'gate-slot';
+        slot.textContent = '';
 
+        let description = 'empty';
         if (gate) {
-            slot.classList.add('occupied');
-            slot.classList.add(`gate-${gate.name.toLowerCase()}`);
+            const symbol = this.getSlotSymbol(gate);
+            slot.textContent = symbol.text;
+            slot.classList.add('occupied', `gate-${gate.name.toLowerCase()}`);
+            if (symbol.className) slot.classList.add(symbol.className);
+            description = this.describeGate(gate);
+        }
+        slot.title = gate ? description : '';
+        slot.setAttribute('aria-label', `Qubit ${qubit}, column ${column}: ${description}`);
+    }
 
-            if (gate.isBarrier) {
-                slot.textContent = '║';
-                slot.classList.add('barrier-gate');
-            } else if (gate.control) {
-                slot.textContent = '●';
-                slot.classList.add('cnot-control');
-            } else if (gate.control === false) {
-                slot.textContent = '⊕';
-                slot.classList.add('cnot-target');
-            } else {
-                slot.textContent = gate.name;
-            }
-        } else {
-            slot.className = 'gate-slot';
-            slot.textContent = '';
-            slot.setAttribute('data-qubit', qubit);
-            slot.setAttribute('data-column', column);
+    /**
+     * Get the text and style of a grid cell, for example ● for a control
+     */
+    getSlotSymbol(gate) {
+        const name = GateMapper.normalizeGateName(gate.name);
+        if (name === 'barrier') return { text: '║', className: 'barrier-gate' };
+        if (gate.control === undefined) return { text: gate.name };
+
+        // Connectors are listed in the order of the qubits: controls first, target last
+        const { connectors, label } = QuantumGates.getGate(name).drawingInfo;
+        const position = gate.control === false ? connectors.length - 1 : gate.source === undefined ? 0 : 1;
+        switch (connectors[position]) {
+            case 'dot':
+                return { text: '●', className: 'cnot-control' };
+            case 'not':
+                return { text: '⊕', className: 'cnot-target' };
+            case 'x':
+                return { text: name === 'iswap' ? 'i×' : '×', className: 'cnot-target' };
+            default:
+                return { text: label.replace(/^C/, ''), className: 'cnot-target' };
         }
     }
 
-    drawConnection(qubit1, qubit2, column) {
-        // Remove existing connection
-        this.removeConnection(column);
+    /**
+     * Describe a grid cell in words, with the angles and the other qubits
+     */
+    describeGate(gate) {
+        let text = GateMapper.getDisplayName(GateMapper.normalizeGateName(gate.name));
+        const params = gate.params ? Object.values(gate.params) : gate.param !== undefined ? [gate.param] : [];
+        if (params.length > 0) {
+            text += `(${params.map(value => this.formatAngle(value)).join(', ')})`;
+        }
+        const others = [gate.source, ...(gate.sources || []), gate.control2, gate.target].filter(q => q !== undefined);
+        if (others.length > 0) {
+            text += ` with ${others.map(q => `q${q}`).join(' and ')}`;
+        }
+        return text;
+    }
 
-        // Draw line between qubits
-        const slot1 = this.container.querySelector(`.gate-slot[data-qubit="${qubit1}"][data-column="${column}"]`);
-        const slot2 = this.container.querySelector(`.gate-slot[data-qubit="${qubit2}"][data-column="${column}"]`);
+    formatAngle(value) {
+        try {
+            return this.circuitSerializer.qasmTranspiler.formatParameter(value);
+        } catch (error) {
+            return String(value);
+        }
+    }
 
-        if (!slot1 || !slot2) return;
+    /**
+     * Draw the lines between the qubits of all multi-qubit gates
+     */
+    redrawConnections() {
+        this.container.querySelectorAll('.connection-line').forEach(line => line.remove());
 
-        const rect1 = slot1.getBoundingClientRect();
-        const rect2 = slot2.getBoundingClientRect();
-        const containerRect = this.container.querySelector('.circuit-canvas').getBoundingClientRect();
+        for (let col = 0; col < this.options.depth; col++) {
+            const done = new Set();
+            for (let q = 0; q < this.options.qubits; q++) {
+                if (done.has(q)) continue;
+                const qubits = this.getGateQubits(q, col);
+                qubits.forEach(other => done.add(other));
+                if (qubits.length > 1) {
+                    this.drawConnection(Math.min(...qubits), Math.max(...qubits), col);
+                }
+            }
+        }
+    }
+
+    drawConnection(topQubit, bottomQubit, column) {
+        const canvas = this.container.querySelector('.circuit-canvas');
+        const topSlot = this.getSlot(topQubit, column);
+        const bottomSlot = this.getSlot(bottomQubit, column);
+        if (!canvas || !canvas.offsetWidth || !topSlot || !bottomSlot) return;
+
+        const topPosition = this.getOffsetIn(canvas, topSlot);
+        const bottomPosition = this.getOffsetIn(canvas, bottomSlot);
 
         const line = document.createElement('div');
         line.className = 'connection-line';
         line.dataset.column = column;
-        line.style.left = `${rect1.left - containerRect.left + rect1.width/2}px`;
-        line.style.top = `${rect1.top - containerRect.top + rect1.height}px`;
-        line.style.height = `${rect2.top - rect1.top - rect1.height}px`;
+        line.style.left = `${topPosition.left + topSlot.offsetWidth / 2 - 1}px`;
+        line.style.top = `${topPosition.top + topSlot.offsetHeight}px`;
+        line.style.height = `${bottomPosition.top - topPosition.top - topSlot.offsetHeight}px`;
 
-        this.container.querySelector('.circuit-canvas').appendChild(line);
+        canvas.appendChild(line);
     }
 
-    removeConnection(column) {
-        const lines = this.container.querySelectorAll(`.connection-line[data-column="${column}"]`);
-        lines.forEach(line => line.remove());
+    /**
+     * Get the position of an element inside the canvas (not changed by scrolling or animations)
+     */
+    getOffsetIn(canvas, element) {
+        let left = 0;
+        let top = 0;
+        for (let node = element; node && node !== canvas; node = node.offsetParent) {
+            left += node.offsetLeft;
+            top += node.offsetTop;
+        }
+        return { left, top };
     }
 
     getGateInfo(gateName) {
@@ -452,23 +587,15 @@ class CircuitComponent {
         this.initializeGrid();
         this.circuit = new QuantumCircuit(this.options.qubits, this.options.qubits);
 
-        // Clear all slots
-        this.container.querySelectorAll('.gate-slot').forEach(slot => {
-            slot.className = 'gate-slot';
-            slot.textContent = '';
-        });
-
-        // Remove all connections
-        this.container.querySelectorAll('.connection-line').forEach(line => line.remove());
+        // Clear all slots and connections
+        this.loadCircuitFromGrid();
 
         // Hide visualizer
         if (this.visualizer) {
             this.visualizer.hide();
         }
 
-        if (this.options.onCircuitChange) {
-            this.options.onCircuitChange(this.circuit);
-        }
+        this.notifyChange();
 
         this.showNotification('Circuit cleared', 'success');
     }
@@ -507,80 +634,27 @@ class CircuitComponent {
 
     importCircuitJSON(jsonData) {
         try {
-            const circuitData = typeof jsonData === 'string' ? JSON.parse(jsonData) : jsonData;
+            const circuitData = (typeof jsonData === 'string' ? JSON.parse(jsonData) : jsonData) || {};
 
-            console.log('Importing circuit data:', circuitData);
+            // Accepted are files of this editor (with the gate grid), files of
+            // CircuitSerializer and the plain result of circuit.toJSON()
+            const gateGrid = circuitData.type === 'gate-grid' ? circuitData.gates : circuitData.gateGrid;
+            if (Array.isArray(gateGrid) && gateGrid.length > 0) {
+                const depth = Math.max(1, circuitData.depth || circuitData.numDepth || 0, ...gateGrid.map(row => row.length));
+                const grid = gateGrid.map(row => Array.from({ length: depth }, (_, col) =>
+                    row[col] ? JSON.parse(JSON.stringify(row[col])) : null));
 
-            // Update options if different
-            if (circuitData.qubits && circuitData.qubits !== this.options.qubits) {
-                this.options.qubits = circuitData.qubits;
-                console.log('Updated qubits to:', this.options.qubits);
-            }
-            if (circuitData.depth && circuitData.depth !== this.options.depth) {
-                this.options.depth = circuitData.depth;
-                console.log('Updated depth to:', this.options.depth);
-            }
-
-            // Load gate grid (preferred method - has UI gate positions)
-            if (circuitData.gateGrid) {
-                console.log('Loading from gate grid:', circuitData.gateGrid);
-
-                // CRITICAL: Store the gate grid BEFORE rendering (render calls initializeGrid which would overwrite it)
-                // Deep clone to avoid read-only issues when loading from iframe
-                const savedGateGrid = JSON.parse(JSON.stringify(circuitData.gateGrid));
-
-                // Render the UI
-                this.render();
-                this.attachEventListeners();
-
-                // Re-initialize visualizer after render
-                if (this.options.showResults) {
-                    this.visualizer = new QuantumVisualizer(`${this.containerId}-visualizer`, {
-                        chartColor: 'rgba(59, 130, 246, 0.6)',
-                        chartBorderColor: 'rgba(59, 130, 246, 1)',
-                        showToggle: true
-                    });
-                }
-
-                // NOW set the gate grid after render
-                this.gateGrid = savedGateGrid;
-                console.log('Gate grid set after render:', this.gateGrid);
-
-                // Load gates into the rendered UI
-                this.loadCircuitFromGrid();
-                console.log('Gate grid loaded and rendered');
-            } else if (circuitData.circuit) {
-                // Load from circuit JSON (fallback - has to reconstruct UI positions)
-                console.log('Loading from circuit JSON');
-                this.circuit = window.QuantumCircuit.fromJSON(circuitData.circuit);
-                this.render();
-                this.attachEventListeners();
-
-                // Re-initialize visualizer after render
-                if (this.options.showResults) {
-                    this.visualizer = new QuantumVisualizer(`${this.containerId}-visualizer`, {
-                        chartColor: 'rgba(59, 130, 246, 0.6)',
-                        chartBorderColor: 'rgba(59, 130, 246, 1)',
-                        showToggle: true
-                    });
-                }
-
-                this.loadCircuitFromInstance();
-                console.log('Circuit instance loaded and rendered');
+                const { valid, errors } = this.circuitBuilder.validateGateGrid(grid, grid.length, depth);
+                if (!valid) throw new Error(errors[0]);
+                this.setGrid(grid, grid.length, depth);
+            } else if (circuitData.circuit || circuitData.gates) {
+                this.setCircuit(QuantumCircuit.fromJSON(circuitData.circuit || circuitData));
             } else {
-                console.warn('No gateGrid or circuit found in import data');
                 this.showNotification('Invalid circuit data: no gateGrid or circuit found', 'warning');
                 return;
             }
 
-            // Rebuild the circuit from the loaded gate grid
-            this.circuit = this.buildCircuit();
-            console.log('Circuit rebuilt from gate grid:', this.circuit);
-
-            if (this.options.onCircuitChange) {
-                this.options.onCircuitChange(this.circuit);
-            }
-
+            this.notifyChange();
             this.showNotification('Circuit loaded successfully', 'success');
         } catch (error) {
             this.showNotification(`Import error: ${error.message}`, 'error');
@@ -588,16 +662,21 @@ class CircuitComponent {
         }
     }
 
+    importQASMCode(qasmCode) {
+        this.setCircuit(this.circuitSerializer.fromQASM(qasmCode));
+        this.notifyChange();
+        this.showNotification('QASM imported successfully', 'success');
+    }
+
     async importQASM() {
         try {
             const result = await this.fileImporter.loadFromFile('.qasm,.txt,.json');
 
             // Check file extension
-            if (result.filename.endsWith('.json')) {
+            if (result.filename.toLowerCase().endsWith('.json')) {
                 this.importCircuitJSON(result.content);
             } else {
-                // QASM file
-                this.showNotification('QASM import not yet fully implemented. Please use JSON export/import.', 'warning');
+                this.importQASMCode(result.content);
             }
         } catch (error) {
             // User cancelled or error occurred
@@ -608,190 +687,88 @@ class CircuitComponent {
     }
 
     updateQubits(newQubits) {
-        if (newQubits < 1 || newQubits > 10) {
-            this.showNotification('Number of qubits must be between 1 and 10', 'error');
+        if (!Number.isInteger(newQubits) || newQubits < 1 || newQubits > MAX_QUBITS) {
+            this.showNotification(`Number of qubits must be between 1 and ${MAX_QUBITS}`, 'error');
+            this.container.querySelector('.qubit-count-input').value = this.options.qubits;
             return;
         }
 
-        this.options.qubits = newQubits;
-        this.clearCircuit();
-        this.render();
-        this.attachEventListeners();
-
-        // Re-initialize visualizer after render
-        if (this.options.showResults) {
-            this.visualizer = new QuantumVisualizer(`${this.containerId}-visualizer`, {
-                chartColor: 'rgba(59, 130, 246, 0.6)',
-                chartBorderColor: 'rgba(59, 130, 246, 1)',
-                showToggle: true
-            });
-        }
+        this.resizeGrid(newQubits, this.options.depth);
     }
 
     updateDepth(newDepth) {
-        if (newDepth < 1 || newDepth > 20) {
-            this.showNotification('Circuit depth must be between 1 and 20', 'error');
+        if (!Number.isInteger(newDepth) || newDepth < 1 || newDepth > MAX_DEPTH) {
+            this.showNotification(`Circuit depth must be between 1 and ${MAX_DEPTH}`, 'error');
+            this.container.querySelector('.depth-input').value = this.options.depth;
             return;
         }
 
-        this.options.depth = newDepth;
-        this.render();
-        this.attachEventListeners();
-        this.loadCircuitFromGrid(); // Preserve existing gates
+        this.resizeGrid(this.options.qubits, newDepth);
+    }
 
-        // Re-initialize visualizer after render
-        if (this.options.showResults) {
-            this.visualizer = new QuantumVisualizer(`${this.containerId}-visualizer`, {
-                chartColor: 'rgba(59, 130, 246, 0.6)',
-                chartBorderColor: 'rgba(59, 130, 246, 1)',
-                showToggle: true
-            });
+    /**
+     * Change the size of the circuit, gates that still fit are kept
+     */
+    resizeGrid(qubits, depth) {
+        let removed = 0;
+        for (let q = 0; q < this.options.qubits; q++) {
+            for (let col = 0; col < this.options.depth; col++) {
+                const gate = this.gateGrid[q][col];
+                if (gate && (col >= depth || (q >= qubits && !gate.isBarrier))) {
+                    this.clearCells(q, col);
+                    removed++;
+                }
+            }
         }
+
+        const gateGrid = Array.from({ length: qubits }, (_, q) =>
+            Array.from({ length: depth }, (_, col) => this.gateGrid[q]?.[col] || null));
+        this.setGrid(gateGrid, qubits, depth);
+        this.notifyChange();
+
+        if (removed > 0) {
+            this.showNotification(`${removed} gate${removed > 1 ? 's' : ''} outside of the new size removed`, 'warning');
+        }
+    }
+
+    /**
+     * Show a gate grid
+     */
+    setGrid(gateGrid, qubits, depth) {
+        if (qubits > MAX_QUBITS) {
+            throw new Error(`The editor supports up to ${MAX_QUBITS} qubits, the circuit has ${qubits}`);
+        }
+        this.circuit = this.circuitBuilder.buildCircuitFromGrid(gateGrid, qubits, depth);
+        this.options.qubits = qubits;
+        this.options.depth = depth;
+        this.gateGrid = gateGrid;
+        this.rebuild();
     }
 
     loadCircuitFromGrid() {
         // Reload gates from gateGrid after render
         for (let q = 0; q < this.options.qubits; q++) {
             for (let col = 0; col < this.options.depth; col++) {
-                if (this.gateGrid[q] && this.gateGrid[q][col]) {
-                    this.updateSlot(q, col);
-                }
+                this.updateSlot(q, col);
             }
         }
 
         // Redraw connections for multi-qubit gates
-        for (let col = 0; col < this.options.depth; col++) {
-            for (let q = 0; q < this.options.qubits; q++) {
-                const gate = this.gateGrid[q] && this.gateGrid[q][col];
-                if (gate && gate.control === true && gate.target !== undefined) {
-                    // Draw connection for this multi-qubit gate
-                    if (gate.control2 !== undefined) {
-                        // Three-qubit gate
-                        this.drawConnection(
-                            Math.min(q, gate.control2, gate.target),
-                            Math.max(q, gate.control2, gate.target),
-                            col
-                        );
-                    } else {
-                        // Two-qubit gate
-                        this.drawConnection(q, gate.target, col);
-                    }
-                }
-            }
-        }
-    }
-
-    loadCircuitFromInstance() {
-        // Load circuit from provided QuantumCircuit instance
-        if (!this.circuit || !this.circuit.gates || this.circuit.gates.length === 0) {
-            console.log('No gates to load from circuit instance');
-            return;
-        }
-
-        console.log('Loading circuit with gates (2D array):', this.circuit.gates);
-
-        // Clear existing grid
-        this.initializeGrid();
-
-        // The circuit.gates is a 2D array: gates[qubit][column]
-        // Each gate object has: { name, id, options }
-        // We need to process column by column to handle multi-qubit gates correctly
-        const numCols = Math.max(...this.circuit.gates.map(row => row.length));
-
-        for (let col = 0; col < numCols && col < this.options.depth; col++) {
-            const processedGates = new Set(); // Track already processed gate IDs
-
-            for (let qubit = 0; qubit < this.circuit.gates.length && qubit < this.options.qubits; qubit++) {
-                const gate = this.circuit.gates[qubit][col];
-
-                // Skip null/empty slots
-                if (!gate) continue;
-
-                // Skip gates without a name
-                if (!gate.name) {
-                    console.warn(`Skipping gate without name at qubit ${qubit}, column ${col}:`, gate);
-                    continue;
-                }
-
-                // Skip if we already processed this gate (multi-qubit gates appear on multiple rows)
-                if (processedGates.has(gate.id)) {
-                    continue;
-                }
-                processedGates.add(gate.id);
-
-                const gateName = gate.name.toUpperCase();
-
-                // Find all qubits this gate is on (for multi-qubit gates)
-                const involvedQubits = [];
-                for (let q = 0; q < this.circuit.gates.length; q++) {
-                    if (this.circuit.gates[q][col] && this.circuit.gates[q][col].id === gate.id) {
-                        involvedQubits.push(q);
-                    }
-                }
-
-                // Handle different gate types based on number of qubits
-                if (involvedQubits.length === 1) {
-                    // Single qubit gate
-                    const q = involvedQubits[0];
-                    if (q < this.options.qubits && col < this.options.depth) {
-                        // Check for parameterized gates
-                        if (gate.options && gate.options.params) {
-                            const paramKeys = Object.keys(gate.options.params);
-                            const paramValue = paramKeys.length > 0 ? gate.options.params[paramKeys[0]] : null;
-                            this.gateGrid[q][col] = { name: gateName, param: paramValue };
-                        } else {
-                            this.gateGrid[q][col] = { name: gateName };
-                        }
-                        this.updateSlot(q, col);
-                    }
-                } else if (involvedQubits.length === 2) {
-                    // Two qubit gate (CNOT, CZ, SWAP, etc.)
-                    const control = involvedQubits[0];
-                    const target = involvedQubits[1];
-
-                    if (control < this.options.qubits && target < this.options.qubits && col < this.options.depth) {
-                        this.gateGrid[control][col] = { name: gateName, control: true, target: target };
-                        this.gateGrid[target][col] = { name: gateName, control: false, source: control };
-                        this.updateSlot(control, col);
-                        this.updateSlot(target, col);
-                        this.drawConnection(control, target, col);
-                    }
-                } else if (involvedQubits.length === 3) {
-                    // Three qubit gate (Toffoli CCX)
-                    const control1 = involvedQubits[0];
-                    const control2 = involvedQubits[1];
-                    const target = involvedQubits[2];
-
-                    if (control1 < this.options.qubits && control2 < this.options.qubits &&
-                        target < this.options.qubits && col < this.options.depth) {
-                        this.gateGrid[control1][col] = { name: gateName, control: true, control2: control2, target: target };
-                        this.gateGrid[control2][col] = { name: gateName, control: true, source: control1, target: target };
-                        this.gateGrid[target][col] = { name: gateName, control: false, sources: [control1, control2] };
-                        this.updateSlot(control1, col);
-                        this.updateSlot(control2, col);
-                        this.updateSlot(target, col);
-                        this.drawConnection(Math.min(control1, control2, target), Math.max(control1, control2, target), col);
-                    }
-                }
-            }
-        }
-
-        console.log('Circuit loaded successfully with gate grid:', this.gateGrid);
-        this.showNotification('Circuit loaded from instance', 'success');
+        this.redrawConnections();
     }
 
     showNotification(message, type = 'info') {
-        // Create notification element
-        const notification = document.createElement('div');
-        notification.className = `notification ${type}`;
-        notification.textContent = message;
-        document.body.appendChild(notification);
+        showNotification(message, type);
+    }
 
-        // Remove after 3 seconds
-        setTimeout(() => {
-            notification.style.opacity = '0';
-            setTimeout(() => document.body.removeChild(notification), 300);
-        }, 3000);
+    /**
+     * Stop watching the page, for example before the container is removed
+     */
+    destroy() {
+        this.resizeObserver.disconnect();
+        if (this.visualizer) {
+            this.visualizer.destroy();
+        }
     }
 
     getCircuit() {
@@ -799,9 +776,12 @@ class CircuitComponent {
     }
 
     setCircuit(circuit) {
-        this.circuit = circuit;
-        this.options.circuit = circuit;
-        this.loadCircuitFromInstance();
+        const { gateGrid, numQubits, numDepth } = this.circuitBuilder.buildGridFromCircuit(circuit);
+        const depth = Math.max(numDepth, this.options.depth);
+        gateGrid.forEach(row => {
+            while (row.length < depth) row.push(null);
+        });
+        this.setGrid(gateGrid, numQubits, depth);
     }
 }
 

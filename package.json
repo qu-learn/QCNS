@@ -2,14 +2,10 @@
   "name": "qcns",
   "version": "2.0.0",
   "description": "Quantum Circuit and Network Simulator v2.0 - A comprehensive JavaScript platform for quantum circuit simulation with modular architecture, visual network editing, and Qiskit-like API",
-  "main": "src/index.js",
+  "main": "lib/index.js",
   "type": "module",
   "scripts": {
-    "test": "node test/test.js && node test/run_qasm_tests.js",
-    "test:core": "node test/test.js",
-    "test:qasm": "node test/run_qasm_tests.js",
-    "test:examples": "node examples/basic_usage.js && node examples/qasm_examples.js",
-    "test:all": "npm run test && npm run test:examples",
+    "test": "echo 'Open tests/test-suite.html on a local web server'",
     "build": "echo 'Build script not yet implemented'",
     "dev": "echo 'Development server not yet implemented'",
     "lint": "echo 'Linting not yet configured'"
@@ -34,45 +30,30 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/your-org/qcns.git"
+    "url": "https://github.com/qu-learn/QCNS.git"
   },
   "bugs": {
-    "url": "https://github.com/your-org/qcns/issues"
+    "url": "https://github.com/qu-learn/QCNS/issues"
   },
-  "homepage": "https://github.com/your-org/qcns#readme",
+  "homepage": "https://github.com/qu-learn/QCNS#readme",
   "engines": {
     "node": ">=14.0.0"
   },
   "files": [
-    "src/",
-    "ui/",
-    "examples/",
-    "test/",
-    "docs/",
+    "lib/",
+    "app/",
+    "tests/",
     "README.md",
-    "DOCUMENTATION.md",
-    "CHANGELOG.md",
-    "CONTRIBUTING.md",
-    "LICENSE",
-    "styles.css"
+    "API_GUIDE.md",
+    "USER_GUIDE.md",
+    "LICENSE"
   ],
   "exports": {
-    ".": {
-      "import": "./src/index.js",
-      "require": "./src/index.js"
-    },
-    "./core": {
-      "import": "./src/core/QuantumCircuit.js"
-    },
-    "./registers": {
-      "import": "./src/core/QuantumRegister.js"
-    },
-    "./gates": {
-      "import": "./src/core/QuantumGates.js"
-    },
-    "./math": {
-      "import": "./src/core/ComplexMath.js"
-    }
+    ".": "./lib/index.js",
+    "./core": "./lib/quantum/QuantumCircuit.js",
+    "./registers": "./lib/quantum/QuantumRegister.js",
+    "./gates": "./lib/quantum/QuantumGates.js",
+    "./math": "./lib/quantum/ComplexMath.js"
   },
   "devDependencies": {},
   "dependencies": {},

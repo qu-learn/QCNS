@@ -81,7 +81,7 @@ export class KeyboardShortcuts {
      * @param {KeyboardEvent} event - Keyboard event
      */
     handleKeyDown(event) {
-        if (!this.enabled) return;
+        if (!this.enabled || !event.key) return; // Autofill sends events without a key
 
         const keyCombo = this.getKeyComboFromEvent(event);
         const shortcut = this.shortcuts.get(keyCombo);

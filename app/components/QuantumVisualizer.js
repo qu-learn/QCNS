@@ -6,6 +6,18 @@
 
 import { BlochSphereCalculator } from '../../lib/utils/BlochSphereCalculator.js';
 import { CircuitMetrics } from '../../lib/utils/CircuitMetrics.js';
+import { showNotification } from '../utils/Notifications.js';
+
+// More bars or lines than this cannot be read and slow the page down
+const MAX_CHART_STATES = 1024;
+const MAX_LISTED_STATES = 256;
+
+// Direction from which the Bloch spheres are seen
+const BLOCH_AZIMUTH = 20 * Math.PI / 180;
+const BLOCH_ELEVATION = 15 * Math.PI / 180;
+
+const CHART_TEXT_COLOR = '#475569';
+const CHART_GRID_COLOR = 'rgba(15, 23, 42, 0.1)';
 
 class QuantumVisualizer {
     constructor(containerId, options = {}) {
@@ -27,6 +39,7 @@ class QuantumVisualizer {
 
         this.showAllBases = false;
         this.chartInstance = null;
+        this.outdatedTabs = new Set(); // Tabs that do not show the current results yet
 
         // Initialize utility modules
         this.blochSphereCalculator = new BlochSphereCalculator();
@@ -42,6 +55,8 @@ class QuantumVisualizer {
         this.container.innerHTML = `
             <div class="quantum-visualizer">
                 <h3 class="section-title">Quantum State Visualization</h3>
+
+                <p class="viz-note" hidden></p>
 
                 <!-- Tab Navigation -->
                 <div class="visualizer-tabs">
@@ -65,8 +80,10 @@ class QuantumVisualizer {
                             ` : ''}
                         </div>
                         <div class="chart-container">
-                            <canvas id="${this.containerId}-prob-chart"></canvas>
+                            <canvas id="${this.containerId}-prob-chart" role="img" aria-label="Probability of each state"></canvas>
+                            <div class="probability-bars" id="${this.containerId}-prob-bars" hidden></div>
                         </div>
+                        <p class="chart-note" id="${this.containerId}-prob-note" hidden></p>
                     </div>
 
                     <!-- State Vector & Unitary Matrix Tab -->
@@ -95,7 +112,7 @@ class QuantumVisualizer {
                                 <span class="bloch-note">Entangled qubits appear near the center</span>
                             </div>
                         </div>
-                        <canvas id="${this.containerId}-bloch-canvas" width="900" height="700"></canvas>
+                        <canvas id="${this.containerId}-bloch-canvas" class="bloch-canvas" width="900" height="700" role="img"></canvas>
                     </div>
 
                     <!-- QASM Code Tab -->
@@ -149,9 +166,11 @@ class QuantumVisualizer {
         if (copyBtn) {
             copyBtn.addEventListener('click', () => {
                 const qasmText = this.container.querySelector(`#${this.containerId}-qasm-output`).textContent;
-                navigator.clipboard.writeText(qasmText).then(() => {
-                    this.showNotification('QASM code copied to clipboard', 'success');
-                });
+                // The clipboard is missing on pages without https
+                Promise.resolve()
+                    .then(() => navigator.clipboard.writeText(qasmText))
+                    .then(() => this.showNotification('QASM code copied to clipboard', 'success'))
+                    .catch(() => this.showNotification('The browser does not allow copying here, please select the code', 'error'));
             });
         }
     }
@@ -163,22 +182,49 @@ class QuantumVisualizer {
         // Update tab buttons
         const tabs = this.container.querySelectorAll('.visualizer-tab');
         tabs.forEach(tab => {
-            if (tab.getAttribute('data-viz-tab') === tabName) {
-                tab.classList.add('active');
-            } else {
-                tab.classList.remove('active');
-            }
+            tab.classList.toggle('active', tab.getAttribute('data-viz-tab') === tabName);
         });
 
         // Update content
         const contents = this.container.querySelectorAll('.viz-content');
         contents.forEach(content => {
-            if (content.id === `${this.containerId}-${tabName}`) {
-                content.classList.add('active');
-            } else {
-                content.classList.remove('active');
-            }
+            content.classList.toggle('active', content.id === `${this.containerId}-${tabName}`);
         });
+
+        this.updateTab(tabName);
+    }
+
+    /**
+     * Show the current results in a tab if it does not show them yet
+     */
+    updateTab(tabName) {
+        if (!this.outdatedTabs.delete(tabName)) return;
+
+        const results = this.currentResults;
+        switch (tabName) {
+            case 'probabilities':
+                this.displayProbabilities(results.probabilities);
+                break;
+            case 'state-vector':
+                this.displayStateVector(results.stateVector, results.numQubits);
+                this.displayUnitaryMatrix(results.unitaryMatrix, this.getMissingUnitaryReason(results));
+                break;
+            case 'bloch':
+                this.displayBlochSpheres(results.stateVector, results.numQubits);
+                break;
+            case 'qasm':
+                this.displayQASM(this.currentCircuit);
+                break;
+            case 'metrics':
+                this.displayMetrics(this.currentCircuit, results);
+                break;
+        }
+    }
+
+    getMissingUnitaryReason(results) {
+        if (results.midCircuitMeasurement) return 'A circuit with a measurement in the middle has no unitary matrix';
+        if (results.numQubits > 10) return `The unitary matrix of ${results.numQubits} qubits is too large to show`;
+        return 'Unitary matrix not available';
     }
 
     /**
@@ -196,13 +242,15 @@ class QuantumVisualizer {
         // Show the visualizer
         this.container.style.display = 'block';
 
-        // Update all visualizations
-        this.displayProbabilities(results.probabilities);
-        this.displayStateVector(results.stateVector, results.numQubits);
-        this.displayUnitaryMatrix(results.unitaryMatrix);
-        this.displayBlochSpheres(results.stateVector, results.numQubits);
-        this.displayQASM(circuit);
-        this.displayMetrics(circuit, results);
+        const note = this.container.querySelector('.viz-note');
+        note.hidden = !results.midCircuitMeasurement;
+        note.textContent = 'This circuit goes on after a measurement. The probabilities cover all outcomes, ' +
+            'the state vector and the Bloch spheres show the state after one random outcome.';
+
+        // The open tab is updated now, the others when they are opened
+        const tabs = [...this.container.querySelectorAll('.visualizer-tab')];
+        this.outdatedTabs = new Set(tabs.map(tab => tab.getAttribute('data-viz-tab')));
+        this.updateTab(tabs.find(tab => tab.classList.contains('active')).getAttribute('data-viz-tab'));
     }
 
     /**
@@ -218,27 +266,45 @@ class QuantumVisualizer {
         const numStates = Object.keys(probabilities).length;
         const numQubits = Math.ceil(Math.log2(numStates));
 
-        // Prepare labels and data
-        let labels, data;
-        if (this.showAllBases) {
-            // Show all possible basis states
-            const decimalLabels = Object.keys(probabilities).map(Number).sort((a, b) => a - b);
-            labels = decimalLabels.map(decimal => '|' + decimal.toString(2).padStart(numQubits, '0') + '⟩');
-            data = decimalLabels.map(decimal => probabilities[decimal] || 0);
-        } else {
-            // Show only non-zero probabilities
-            const decimalLabels = Object.keys(probabilities)
-                .map(Number)
-                .filter(key => probabilities[key] > 1e-10)
-                .sort((a, b) => a - b);
-            labels = decimalLabels.map(decimal => '|' + decimal.toString(2).padStart(numQubits, '0') + '⟩');
-            data = decimalLabels.map(decimal => probabilities[decimal]);
+        // All basis states, or only those with non-zero probability
+        const allStates = Object.keys(probabilities)
+            .map(Number)
+            .filter(key => this.showAllBases || probabilities[key] > 1e-10);
+
+        let states = allStates;
+        if (allStates.length > MAX_CHART_STATES) {
+            states = [...allStates].sort((a, b) => probabilities[b] - probabilities[a]).slice(0, MAX_CHART_STATES);
         }
+        states.sort((a, b) => a - b);
+
+        const note = document.getElementById(`${this.containerId}-prob-note`);
+        note.hidden = states.length === allStates.length;
+        note.textContent = `The ${states.length} most probable of ${allStates.length} states are shown`;
+
+        const labels = states.map(state => '|' + state.toString(2).padStart(numQubits, '0') + '⟩');
+        const data = states.map(state => probabilities[state] || 0);
 
         // Destroy previous chart
         if (this.chartInstance) {
             this.chartInstance.destroy();
+            this.chartInstance = null;
         }
+
+        // Chart.js comes from a CDN, without it the bars are plain HTML
+        const hasChart = typeof Chart !== 'undefined';
+        const bars = document.getElementById(`${this.containerId}-prob-bars`);
+        canvas.hidden = !hasChart;
+        bars.hidden = hasChart;
+        bars.innerHTML = hasChart ? '' : labels.map((label, i) => `
+            <div class="probability-bar">
+                <span class="state-label">${label}</span>
+                <span class="probability-track">
+                    <span class="probability-fill" style="width: ${data[i] * 100}%; background: ${this.options.chartBorderColor}"></span>
+                </span>
+                <span>${data[i].toFixed(4)}</span>
+            </div>
+        `).join('');
+        if (!hasChart) return;
 
         // Create new chart
         const ctx = canvas.getContext('2d');
@@ -264,21 +330,21 @@ class QuantumVisualizer {
                         title: {
                             display: true,
                             text: 'Probability',
-                            color: '#d4d4d4',
+                            color: CHART_TEXT_COLOR,
                             font: { size: 14 }
                         },
-                        ticks: { color: '#d4d4d4' },
-                        grid: { color: 'rgba(255, 255, 255, 0.1)' }
+                        ticks: { color: CHART_TEXT_COLOR },
+                        grid: { color: CHART_GRID_COLOR }
                     },
                     x: {
                         title: {
                             display: true,
                             text: 'Quantum State',
-                            color: '#d4d4d4',
+                            color: CHART_TEXT_COLOR,
                             font: { size: 14 }
                         },
-                        ticks: { color: '#d4d4d4', font: { size: 11 } },
-                        grid: { color: 'rgba(255, 255, 255, 0.1)' }
+                        ticks: { color: CHART_TEXT_COLOR, font: { size: 11 } },
+                        grid: { color: CHART_GRID_COLOR }
                     }
                 },
                 plugins: {
@@ -313,27 +379,30 @@ class QuantumVisualizer {
         if (!display || !stateVector) return;
 
         let html = '<div class="state-vector-list">';
+        let count = 0;
 
         stateVector.forEach((amplitude, index) => {
-            const binaryState = index.toString(2).padStart(numQubits, '0');
-            const magnitude = Math.sqrt(amplitude.re * amplitude.re + amplitude.im * amplitude.im);
-            const phase = Math.atan2(amplitude.im, amplitude.re);
+            const magnitude = Math.hypot(amplitude.re, amplitude.im);
+            if (magnitude <= 1e-10 || ++count > MAX_LISTED_STATES) return;
 
-            if (magnitude > 1e-10) {
-                html += `
-                    <div class="state-vector-item">
-                        <span class="state-label">|${binaryState}⟩:</span>
-                        <span class="state-value">
-                            ${this.formatComplex(amplitude.re, amplitude.im)}
-                        </span>
-                        <span class="state-meta">
-                            |α|=${magnitude.toFixed(4)}, φ=${(phase * 180 / Math.PI).toFixed(2)}°
-                        </span>
-                    </div>
-                `;
-            }
+            const binaryState = index.toString(2).padStart(numQubits, '0');
+            const phase = Math.atan2(amplitude.im, amplitude.re);
+            html += `
+                <div class="state-vector-item">
+                    <span class="state-label">|${binaryState}⟩:</span>
+                    <span class="state-value">
+                        ${this.formatComplex(amplitude.re, amplitude.im)}
+                    </span>
+                    <span class="state-meta">
+                        |α|=${magnitude.toFixed(4)}, φ=${this.toFixed(phase * 180 / Math.PI, 2)}°
+                    </span>
+                </div>
+            `;
         });
 
+        if (count > MAX_LISTED_STATES) {
+            html += `<p class="chart-note">${count - MAX_LISTED_STATES} more states are not shown</p>`;
+        }
         html += '</div>';
         display.innerHTML = html;
     }
@@ -341,12 +410,12 @@ class QuantumVisualizer {
     /**
      * Display unitary matrix
      */
-    displayUnitaryMatrix(unitaryMatrix) {
+    displayUnitaryMatrix(unitaryMatrix, missingReason = 'Unitary matrix not available') {
         const display = document.getElementById(`${this.containerId}-unitary-display`);
         if (!display) return;
 
         if (!unitaryMatrix || unitaryMatrix.length === 0) {
-            display.innerHTML = '<p class="no-data">Unitary matrix not available</p>';
+            display.innerHTML = `<p class="no-data">${missingReason}</p>`;
             return;
         }
 
@@ -396,6 +465,10 @@ class QuantumVisualizer {
         const ctx = canvas.getContext('2d');
         ctx.clearRect(0, 0, canvas.width, canvas.height);
 
+        const vectors = this.blochSphereCalculator.computeAllBlochVectors(stateVector, numQubits);
+        canvas.setAttribute('aria-label', 'Bloch vectors: ' + vectors.map(({ qubitIndex, x, y, z }) =>
+            `q${qubitIndex} x ${this.toFixed(x, 2)}, y ${this.toFixed(y, 2)}, z ${this.toFixed(z, 2)}`).join('; '));
+
         if (numQubits === 1) {
             this.renderSingleBlochSphere(ctx, stateVector, 0, canvas.width / 2, canvas.height / 2, 200);
         } else {
@@ -413,7 +486,8 @@ class QuantumVisualizer {
 
         const sphereWidth = width / cols;
         const sphereHeight = height / rows;
-        const radius = Math.min(sphereWidth, sphereHeight) * 0.35;
+        // Leave room for the labels above and below
+        const radius = Math.min(sphereWidth * 0.35, sphereHeight * 0.35, sphereHeight / 2 - 42);
 
         // Render each qubit's Bloch sphere
         for (let i = 0; i < numQubits; i++) {
@@ -488,21 +562,32 @@ class QuantumVisualizer {
     }
 
     /**
+     * Get the position on the canvas of a point in the Bloch sphere,
+     * x points to the right, y to the back and z upwards
+     */
+    projectBlochPoint(centerX, centerY, radius, x, y, z) {
+        const depth = y * Math.cos(BLOCH_AZIMUTH) - x * Math.sin(BLOCH_AZIMUTH);
+        return {
+            x: centerX + radius * (x * Math.cos(BLOCH_AZIMUTH) + y * Math.sin(BLOCH_AZIMUTH)),
+            y: centerY - radius * (z * Math.cos(BLOCH_ELEVATION) + depth * Math.sin(BLOCH_ELEVATION))
+        };
+    }
+
+    /**
      * Draw latitude circles with perspective
      */
     drawLatitudeCircles(ctx, centerX, centerY, radius) {
         const latitudes = [-60, -30, 0, 30, 60];
-        ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
         ctx.lineWidth = 1;
 
         latitudes.forEach(lat => {
             const latRad = lat * Math.PI / 180;
-            const z = Math.sin(latRad);
             const r = Math.cos(latRad) * radius;
-            const yOffset = -z * radius;
+            const yOffset = -Math.sin(latRad) * radius * Math.cos(BLOCH_ELEVATION);
 
             ctx.beginPath();
-            ctx.ellipse(centerX, centerY + yOffset, r, r * 0.25, 0, 0, 2 * Math.PI);
+            ctx.ellipse(centerX, centerY + yOffset, r, r * Math.sin(BLOCH_ELEVATION), 0, 0, 2 * Math.PI);
             ctx.stroke();
         });
     }
@@ -512,13 +597,18 @@ class QuantumVisualizer {
      */
     drawLongitudeLines(ctx, centerX, centerY, radius) {
         const longitudes = [0, 45, 90, 135];
-        ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
         ctx.lineWidth = 1;
 
         longitudes.forEach(lon => {
-            const angle = lon * Math.PI / 180;
+            const phi = lon * Math.PI / 180;
             ctx.beginPath();
-            ctx.ellipse(centerX, centerY, radius * Math.abs(Math.cos(angle)), radius, angle, 0, 2 * Math.PI);
+            for (let step = 0; step <= 72; step++) {
+                const theta = step * Math.PI / 36;
+                const point = this.projectBlochPoint(centerX, centerY, radius,
+                    Math.sin(theta) * Math.cos(phi), Math.sin(theta) * Math.sin(phi), Math.cos(theta));
+                ctx.lineTo(point.x, point.y);
+            }
             ctx.stroke();
         });
     }
@@ -527,33 +617,26 @@ class QuantumVisualizer {
      * Draw 3D coordinate axes
      */
     draw3DAxes(ctx, centerX, centerY, radius) {
-        const axisLength = radius * 0.85;
+        const axes = [
+            { direction: [1, 0, 0], color: '#ef4444', dash: [] },     // X-axis (red)
+            { direction: [0, 1, 0], color: '#10b981', dash: [] },     // Y-axis (green)
+            { direction: [0, 0, 1], color: '#3b82f6', dash: [5, 5] }  // Z-axis (blue, dashed)
+        ];
 
-        // X-axis (red) - horizontal
-        ctx.strokeStyle = '#ef4444';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(centerX - axisLength, centerY);
-        ctx.lineTo(centerX + axisLength, centerY);
-        ctx.stroke();
-        this.drawArrowHead(ctx, centerX + axisLength, centerY, 0, '#ef4444');
+        axes.forEach(({ direction, color, dash }) => {
+            const start = this.projectBlochPoint(centerX, centerY, radius, ...direction.map(value => -value));
+            const end = this.projectBlochPoint(centerX, centerY, radius, ...direction);
 
-        // Y-axis (green) - into screen
-        ctx.strokeStyle = '#10b981';
-        ctx.beginPath();
-        ctx.moveTo(centerX, centerY);
-        ctx.lineTo(centerX, centerY + axisLength * 0.3);
-        ctx.stroke();
-
-        // Z-axis (blue, dashed) - vertical
-        ctx.strokeStyle = '#3b82f6';
-        ctx.setLineDash([5, 5]);
-        ctx.beginPath();
-        ctx.moveTo(centerX, centerY + axisLength);
-        ctx.lineTo(centerX, centerY - axisLength);
-        ctx.stroke();
-        ctx.setLineDash([]);
-        this.drawArrowHead(ctx, centerX, centerY - axisLength, -Math.PI / 2, '#3b82f6');
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 2;
+            ctx.setLineDash(dash);
+            ctx.beginPath();
+            ctx.moveTo(start.x, start.y);
+            ctx.lineTo(end.x, end.y);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            this.drawArrowHead(ctx, end.x, end.y, Math.atan2(end.y - start.y, end.x - start.x), color);
+        });
     }
 
     /**
@@ -574,8 +657,7 @@ class QuantumVisualizer {
      * Draw state vector on Bloch sphere
      */
     drawStateVector(ctx, centerX, centerY, radius, x, y, z) {
-        const vecX = centerX + x * radius * 0.75;
-        const vecY = centerY - z * radius * 0.75;
+        const { x: vecX, y: vecY } = this.projectBlochPoint(centerX, centerY, radius, x, y, z);
 
         // Shadow for depth
         ctx.strokeStyle = 'rgba(0, 0, 0, 0.2)';
@@ -614,15 +696,19 @@ class QuantumVisualizer {
      * Draw labels on Bloch sphere
      */
     drawBlochLabels(ctx, centerX, centerY, radius, qubitLabel) {
-        ctx.fillStyle = '#d4d4d4';
+        ctx.fillStyle = CHART_TEXT_COLOR;
         ctx.font = 'bold 14px Arial';
         ctx.textAlign = 'center';
 
         // Axis labels
         ctx.fillText('|0⟩', centerX, centerY - radius - 10);
         ctx.fillText('|1⟩', centerX, centerY + radius + 20);
-        ctx.fillText('|+⟩', centerX + radius + 20, centerY + 5);
-        ctx.fillText('|−⟩', centerX - radius - 20, centerY + 5);
+        const labels = [['|+⟩', 1, 0], ['|−⟩', -1, 0], ['|+i⟩', 0, 1], ['|−i⟩', 0, -1]];
+        labels.forEach(([label, x, y]) => {
+            const point = this.projectBlochPoint(centerX, centerY, radius, x, y, 0);
+            const side = Math.sign(point.x - centerX) * 22;
+            ctx.fillText(label, point.x + side, point.y + 5);
+        });
 
         // Qubit label
         ctx.font = 'bold 16px Arial';
@@ -713,32 +799,32 @@ class QuantumVisualizer {
         const threshold = 1e-10;
 
         if (Math.abs(im) < threshold) {
-            return compact ? re.toFixed(3) : re.toFixed(4);
+            return this.toFixed(re, compact ? 3 : 4);
         }
 
         if (Math.abs(re) < threshold) {
-            return compact ? `${im.toFixed(3)}i` : `${im.toFixed(4)}i`;
+            return `${this.toFixed(im, compact ? 3 : 4)}i`;
         }
 
-        const sign = im >= 0 ? '+' : '';
+        const sign = im >= 0 ? '+' : '-';
         return compact
-            ? `${re.toFixed(2)}${sign}${im.toFixed(2)}i`
-            : `${re.toFixed(4)} ${sign} ${Math.abs(im).toFixed(4)}i`;
+            ? `${this.toFixed(re, 2)}${sign}${Math.abs(im).toFixed(2)}i`
+            : `${this.toFixed(re, 4)} ${sign} ${Math.abs(im).toFixed(4)}i`;
+    }
+
+    /**
+     * Format a number with a fixed number of digits, without a sign in front of zero
+     */
+    toFixed(value, digits) {
+        const text = value.toFixed(digits);
+        return Number(text) === 0 ? text.replace('-', '') : text;
     }
 
     /**
      * Show notification message
      */
     showNotification(message, type = 'info') {
-        const notification = document.createElement('div');
-        notification.className = `notification ${type}`;
-        notification.textContent = message;
-        document.body.appendChild(notification);
-
-        setTimeout(() => {
-            notification.style.opacity = '0';
-            setTimeout(() => document.body.removeChild(notification), 300);
-        }, 3000);
+        showNotification(message, type);
     }
 
     /**
@@ -753,6 +839,16 @@ class QuantumVisualizer {
      */
     show() {
         this.container.style.display = 'block';
+    }
+
+    /**
+     * Remove the chart, for example before the container is drawn again
+     */
+    destroy() {
+        if (this.chartInstance) {
+            this.chartInstance.destroy();
+            this.chartInstance = null;
+        }
     }
 }
 

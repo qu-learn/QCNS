@@ -85,26 +85,38 @@ circuit.t(0);
 circuit.tdg(0);
 ```
 
+**`sx(qubit)`** - √X gate
+```javascript
+circuit.sx(0);
+```
+
+**`p(lambda, qubit)`** - Phase gate (alias: `phase()`)
+```javascript
+circuit.p(Math.PI/8, 0);
+```
+
 #### Rotation Gates
 
-**`rx(qubit, theta)`** - Rotation around X-axis
+The angle comes first, then the qubit.
+
+**`rx(theta, qubit)`** - Rotation around X-axis
 ```javascript
-circuit.rx(0, Math.PI/4);  // Rotate by π/4
+circuit.rx(Math.PI/4, 0);  // Rotate qubit 0 by π/4
 ```
 
-**`ry(qubit, theta)`** - Rotation around Y-axis
+**`ry(theta, qubit)`** - Rotation around Y-axis
 ```javascript
-circuit.ry(0, Math.PI/2);
+circuit.ry(Math.PI/2, 0);
 ```
 
-**`rz(qubit, theta)`** - Rotation around Z-axis
+**`rz(theta, qubit)`** - Rotation around Z-axis
 ```javascript
-circuit.rz(0, Math.PI);
+circuit.rz(Math.PI, 0);
 ```
 
 **Parameters:**
+- `theta` (number | string): Rotation angle in radians, or a formula such as `'pi/4'`
 - `qubit` (number): Target qubit index
-- `theta` (number): Rotation angle in radians
 
 ---
 
@@ -135,6 +147,21 @@ circuit.swap(0, 1);
 circuit.ch(0, 1);
 ```
 
+**`crx(theta, control, target)`**, **`cry(theta, control, target)`**, **`crz(theta, control, target)`** - Controlled rotations
+```javascript
+circuit.crx(Math.PI/2, 0, 1);
+```
+
+**`cp(lambda, control, target)`** - Controlled phase
+```javascript
+circuit.cp(Math.PI/2, 0, 1);
+```
+
+**`cu(theta, phi, lambda, gamma, control, target)`** - Controlled general rotation with phase gamma
+```javascript
+circuit.cu(Math.PI/2, 0, Math.PI, 0, 0, 1);
+```
+
 ---
 
 ### Three-Qubit Gates
@@ -145,6 +172,13 @@ circuit.ccx(0, 1, 2);
 ```
 
 Aliases: `toffoli()`, `ccnot()`
+
+**`cswap(control, target1, target2)`** - Fredkin (controlled SWAP)
+```javascript
+circuit.cswap(0, 1, 2);
+```
+
+Alias: `fredkin()`
 
 ---
 
@@ -160,6 +194,10 @@ circuit.measure(0, 0);  // Measure qubit 0 into classical bit 0
 circuit.measure_all();  // Measure each qubit into corresponding classical bit
 ```
 
+Gates may follow after a measurement. `probabilities` then cover all outcomes of that measurement,
+and `stateVector` is the state after the one outcome given in `measurements`.
+Reset and gates that depend on a classical bit are not supported.
+
 ---
 
 ### Circuit Operations
@@ -174,7 +212,13 @@ circuit.addGate('cx', 1, [0, 1]);
 
 // Add rotation with parameter
 circuit.addGate('rx', 2, 0, { params: { theta: Math.PI/4 } });
+
+// Column -1 takes the first free column
+circuit.addGate('u3', -1, 0, { params: { theta: 1, phi: 0.5, lambda: 0 } });
 ```
+
+The order of the qubits matters: controls first, then the target. `id`, `u1`, `u2`, `u3` and `iswap`
+have no method of their own and are added this way.
 
 **`barrier(qubits)`** - Add barrier (visual separator)
 ```javascript
@@ -195,12 +239,32 @@ const results = circuit.run(1024);  // With specific shot count
 **Returns:**
 ```javascript
 {
-    probabilities: { '00': 0.5, '11': 0.5 },  // Measurement probabilities
-    stateVector: [...],                        // Complex amplitudes
-    unitaryMatrix: [...],                      // Full unitary
-    numQubits: 2                              // Number of qubits
+    probabilities: [0.5, 0, 0, 0.5],  // Exact probability of each state, by index
+    stateVector: [...],               // Complex amplitudes, by index
+    amplitudes: [...],                // The same as { state: '00', amplitude: '0.7071', probability: 0.5 }
+    unitaryMatrix: [...],             // Full unitary, null above 10 qubits or after a mid-circuit measurement
+    measurements: { 'creg[0]': 1, 'creg[1]': 1 },  // One random outcome of the measured bits
+    midCircuitMeasurement: false,     // True if gates follow after a measurement
+    numQubits: 2,                     // Number of qubits
+    qasm: '...',                      // OpenQASM code
+
+    // Only with run(shots)
+    shots: 1024,
+    counts: { '00': 498, '11': 526 }  // Sampled outcomes of the classical bits
 }
 ```
+
+**Order of the qubits:** qubit 0 is the lowest bit of the index and the rightmost digit of a label, as in Qiskit.
+Index 1 is `|01⟩` (qubit 0 is 1), index 2 is `|10⟩` (qubit 1 is 1). `counts` has classical bit 0 on the right.
+
+```javascript
+// Labels for the probabilities
+results.probabilities.forEach((probability, index) => {
+    console.log(index.toString(2).padStart(results.numQubits, '0'), probability);
+});
+```
+
+A circuit can have up to 20 qubits.
 
 ---
 
@@ -216,6 +280,8 @@ console.log(qasmCode);
 ```javascript
 const jsonData = circuit.toJSON();
 ```
+
+See [CircuitSerializer](#circuitserializer) for the import of OpenQASM.
 
 **`QuantumCircuit.fromJSON(data)`** - Import from JSON (static)
 ```javascript
@@ -282,12 +348,12 @@ const alice = network.addNode('Alice', 2, { x: 100, y: 100 });
 
 **`getNode(nodeId)`** - Get node by ID
 ```javascript
-const node = network.getNode('node-1');
+const node = network.getNode(alice.id);
 ```
 
 **`removeNode(nodeId)`** - Remove node
 ```javascript
-network.removeNode('node-1');
+network.removeNode(alice.id);
 ```
 
 ---
@@ -298,6 +364,9 @@ network.removeNode('node-1');
 ```javascript
 network.entangle(alice.id, 0, bob.id, 0);
 ```
+
+The two qubits become a Bell pair (|00⟩ + |11⟩)/√2 before the circuits of the nodes run.
+Each qubit can be part of one pair. Alias: `addEntanglement()`
 
 **`getEntanglements()`** - Get all entanglements
 ```javascript
@@ -314,6 +383,8 @@ const globalCircuit = network.toCircuit();
 const results = globalCircuit.run();
 ```
 
+The qubits of the nodes follow each other in the order in which the nodes were added.
+
 ---
 
 ### QuantumNetworkNode
@@ -321,7 +392,7 @@ const results = globalCircuit.run();
 Properties of a network node:
 
 ```javascript
-node.id          // Unique node ID
+node.id          // Unique node ID (number)
 node.name        // Node name
 node.numQubits   // Number of qubits
 node.circuit     // QuantumCircuit object
@@ -349,7 +420,7 @@ new QuantumRegister(size, name)
 
 **Parameters:**
 - `size` (number): Number of qubits
-- `name` (string): Register name (default: 'q')
+- `name` (string): Register name (default: 'qreg')
 
 **Example:**
 ```javascript
@@ -377,7 +448,7 @@ new ClassicalRegister(size, name)
 
 **Parameters:**
 - `size` (number): Number of classical bits
-- `name` (string): Register name (default: 'c')
+- `name` (string): Register name (default: 'creg')
 
 **Example:**
 ```javascript
@@ -410,14 +481,15 @@ const analysis = metrics.calculateAll(circuit);
 ```javascript
 {
     width: 3,                    // Number of qubits
-    depth: 5,                    // Circuit depth
-    gateCount: 12,               // Total gates
+    depth: 3,                    // Circuit depth
+    gateCount: 6,                // Total gates without barriers
     gateCounts: {                // By type
-        h: 3,
-        cx: 2,
+        h: 1,
+        cx: 1,
+        rx: 1,
         measure: 3
     },
-    executionCost: 45,           // Estimated cost
+    executionCost: 15,           // Estimated cost
     stateSpaceDimension: 8       // 2^n
 }
 ```
@@ -462,6 +534,8 @@ const qasmCode = serializer.toQASM(circuit);
 ```javascript
 const circuit = serializer.fromQASM(qasmCode);
 ```
+Reads OpenQASM 2 and 3 with registers, the standard gates, `gate` definitions, `barrier` and `measure`.
+Anything else, for example `reset`, `if` or loops, is reported with its line number.
 
 ---
 
@@ -519,8 +593,8 @@ const builder = new CircuitBuilder();
 **`buildCircuitFromGrid(gateGrid, numQubits, numDepth)`**
 ```javascript
 const gateGrid = [
-    [{ name: 'H' }, null, { name: 'measure' }],
-    [{ name: 'CNOT', target: 1 }, null, { name: 'measure' }]
+    [{ name: 'H' }, { name: 'CNOT', control: true, target: 1 }, { name: 'measure' }],
+    [null, { name: 'CNOT', control: false, source: 0 }, { name: 'measure' }]
 ];
 
 const circuit = builder.buildCircuitFromGrid(gateGrid, 2, 3);
@@ -530,6 +604,11 @@ const circuit = builder.buildCircuitFromGrid(gateGrid, 2, 3);
 ```javascript
 const validation = builder.validateGateGrid(gateGrid, 2, 3);
 // Returns: { valid: true/false, errors: [...] }
+```
+
+**`buildGridFromCircuit(circuit)`** - The reverse of `buildCircuitFromGrid`
+```javascript
+const { gateGrid, numQubits, numDepth } = builder.buildGridFromCircuit(circuit);
 ```
 
 ---
@@ -553,10 +632,11 @@ const phase = { re: 0, im: 1 };          // i
 ```javascript
 import { ComplexMath } from './lib/quantum/ComplexMath.js';
 
-const sum = ComplexMath.add(c1, c2);
-const product = ComplexMath.multiply(c1, c2);
-const conjugate = ComplexMath.conjugate(c1);
-const magnitude = ComplexMath.abs(c1);
+const math = new ComplexMath();
+const sum = math.add(c1, c2);
+const product = math.multiply(c1, c2);
+const conjugate = math.conjugate(c1);
+const magnitude = math.abs(c1);
 ```
 
 ---
@@ -570,7 +650,7 @@ try {
     circuit.cx(0, 5);  // Invalid qubit index
 } catch (error) {
     console.error('Error:', error.message);
-    // "Qubit index 5 out of range"
+    // "Qubit index 5 out of range (the circuit has 3 qubits)"
 }
 ```
 
@@ -584,7 +664,7 @@ Common errors:
 
 ## Performance Tips
 
-1. **Qubit Limit**: Keep circuits under 10-12 qubits (state space grows as 2^n)
+1. **Qubit Limit**: Up to 16 qubits run in a fraction of a second, 20 is the limit (state space grows as 2^n)
 2. **Gate Count**: Minimize gates for faster simulation
 3. **Reuse Circuits**: Create circuit once, modify and rerun
 4. **Batch Operations**: Chain methods instead of multiple calls

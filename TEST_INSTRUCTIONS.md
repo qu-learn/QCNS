@@ -47,4 +47,4 @@ cd QCNS
 find lib app -name "*.js" | sort
 ```
 
-Should show 25 JavaScript files total.
+Should show 28 JavaScript files total.
